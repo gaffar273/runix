@@ -1,0 +1,42 @@
+{
+	on_demand_tls {
+		ask http://127.0.0.1:4081/internal/tls
+	}
+}
+
+http://127.0.0.1:4081 {
+	bind 127.0.0.1
+	handle /internal/tls {
+		reverse_proxy 127.0.0.1:4000 {
+			header_up Authorization "Bearer {$RUNIX_API_KEY}"
+		}
+	}
+	respond 404
+}
+
+{$RUNIX_BASE_DOMAIN:localhost} {
+	handle /webhooks/github {
+		reverse_proxy 127.0.0.1:4000
+	}
+	handle_path /api/* {
+		reverse_proxy 127.0.0.1:4000
+	}
+	handle {
+		basic_auth {
+			admin {$RUNIX_ADMIN_HASH}
+		}
+		root * /srv/runix/apps/web/dist
+		file_server
+	}
+}
+
+http://*.{$RUNIX_BASE_DOMAIN:localhost} {
+	redir https://{host}{uri} 308
+}
+
+https:// {
+	tls {
+		on_demand
+	}
+	reverse_proxy 127.0.0.1:8080
+}

@@ -1,1 +1,3 @@
 export * from "./client.js";
+export * from "./activation.js";
+export * from "./serverless.js";

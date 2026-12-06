@@ -1,0 +1,89 @@
+import { randomUUID } from "node:crypto";
+import type { createRedisClient } from "@runix/queue";
+import { mappedPort, removeContainer, runContainer, waitForPort } from "@runix/shared/container";
+import { db } from "./client.js";
+
+type RuntimeConfig = { port: number; env: Record<string, string> };
+type Artifact =
+  | { staticDir: string }
+  | { imageTag: string; containerName: string; port: number; config: RuntimeConfig };
+
+export class DeploymentError extends Error {
+  constructor(readonly statusCode: number, message: string) { super(message); }
+}
+
+async function cleanup(name: string) {
+  await removeContainer(name).catch(error => console.warn("Container cleanup failed:", name, error.message));
+}
+
+// A build supplies its new artifact. A rollback restores the saved artifact under the same project lock.
+export async function activateDeployment(redis: ReturnType<typeof createRedisClient>, projectId: string,
+  deploymentId: string, artifact?: Artifact) {
+  const client = await db.connect();
+  let candidate = artifact && "containerName" in artifact ? artifact.containerName : null;
+  let previous: string | null = null;
+  let published: { key: string; value: string } | undefined;
+  try {
+    await client.query("BEGIN");
+    const { rows: [project] } = await client.query(
+      "SELECT slug, active_deployment_id, deployment_mode, env_vars, container_port, memory_limit_mb, cpu_limit, pids_limit FROM projects WHERE id = $1 FOR UPDATE",
+      [projectId]);
+    if (!project) throw new DeploymentError(404, "Project not found");
+    const { rows: [target] } = await client.query(
+      "SELECT status, static_dir, image_tag FROM deployments WHERE id = $1 AND project_id = $2",
+      [deploymentId, projectId]);
+    if (!target) throw new DeploymentError(404, "Deployment not found in project");
+
+    if (!artifact) {
+      const staticSite = project.deployment_mode === "static";
+      if (!["live", "sleeping"].includes(target.status) || !(staticSite ? target.static_dir : target.image_tag)) {
+        throw new DeploymentError(400, "Deployment has no successful artifact to restore");
+      }
+      if (project.active_deployment_id === deploymentId) {
+        await client.query("COMMIT");
+        return;
+      }
+      if (staticSite) {
+        artifact = { staticDir: target.static_dir };
+      } else {
+        candidate = `runix-${project.slug}-${randomUUID()}`;
+        const config = { port: project.container_port, env: project.env_vars ?? {} };
+        await runContainer(candidate, target.image_tag, config.port, config.env, project);
+        const port = await mappedPort(candidate, config.port);
+        await waitForPort(port);
+        artifact = { imageTag: target.image_tag, containerName: candidate, port, config };
+      }
+    }
+
+    if (project.active_deployment_id && project.active_deployment_id !== deploymentId) {
+      const { rows: [old] } = await client.query("SELECT container_name FROM deployments WHERE id = $1", [project.active_deployment_id]);
+      previous = old?.container_name;
+      await client.query("UPDATE deployments SET container_name = NULL, port = NULL WHERE id = $1", [project.active_deployment_id]);
+    }
+    const container = "containerName" in artifact ? artifact : null;
+    const staticDir = "staticDir" in artifact ? artifact.staticDir : null;
+    await client.query(
+      `UPDATE deployments SET status = 'live', static_dir = $2, container_name = $3, port = $4,
+         image_tag = $5, runtime_config = $6, updated_at = NOW() WHERE id = $1`,
+      [deploymentId, staticDir, container?.containerName, container?.port, container?.imageTag,
+        project.deployment_mode === "serverless" ? container?.config : null]);
+    await client.query("UPDATE projects SET active_deployment_id = $2 WHERE id = $1", [projectId, deploymentId]);
+    const key = `runix:route:${project.slug}`;
+    const value = JSON.stringify({ version: 2, id: deploymentId, type: project.deployment_mode,
+      ...(container ? { port: container.port } : { staticDir }) });
+    published = { key, value };
+    await redis.set(key, value, { EX: 300 });
+    await client.query("COMMIT");
+  } catch (error) {
+    if (published) {
+      await redis.eval("if redis.call('get',KEYS[1]) == ARGV[1] then return redis.call('del',KEYS[1]) end",
+        { keys: [published.key], arguments: [published.value] }).catch(() => {});
+    }
+    await client.query("ROLLBACK");
+    if (candidate) await cleanup(candidate);
+    throw error;
+  } finally {
+    client.release();
+  }
+  if (previous) await cleanup(previous);
+}

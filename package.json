@@ -2,6 +2,16 @@
   "name": "runix",
   "version": "0.0.0",
   "private": true,
+  "scripts": {
+    "build": "tsc -p tsconfig.json && npm run build --workspace @runix/cli && npm run build:web",
+    "dev:cli": "npm run dev --workspace @runix/cli --",
+    "dev:web": "npm run dev --workspace @runix/web",
+    "build:web": "npm run build --workspace @runix/web",
+    "dev:api": "npm run dev --workspace @runix/api",
+    "dev:worker": "npm run dev --workspace @runix/worker",
+    "dev:proxy": "npm run dev --workspace @runix/proxy",
+    "dev:infra": "docker compose -f infra/docker-compose.yml up -d postgres redis"
+  },
   "workspaces": [
     "apps/*",
     "packages/*"

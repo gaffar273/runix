@@ -1,8 +1,15 @@
 {
   "name": "@runix/db",
-  "version": "0.0.0",
+  "version": "1.0.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+
   "private": true,
   "dependencies": {
+    "@runix/shared": "0.0.0",
+    "@runix/queue": "1.0.0",
     "pg": "^8.23.1"
   },
   "devDependencies": {

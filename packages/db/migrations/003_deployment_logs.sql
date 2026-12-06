@@ -1,0 +1,6 @@
+BEGIN;
+
+ALTER TABLE deployments
+  ADD COLUMN IF NOT EXISTS build_logs TEXT NOT NULL DEFAULT '';
+
+COMMIT;

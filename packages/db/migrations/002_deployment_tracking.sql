@@ -1,0 +1,14 @@
+BEGIN;
+
+ALTER TABLE projects
+  ADD COLUMN IF NOT EXISTS repo_url TEXT NOT NULL DEFAULT '';
+
+ALTER TABLE deployments
+  ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'queued'
+    CHECK (status IN ('queued', 'building', 'live', 'failed')),
+  ADD COLUMN IF NOT EXISTS container_name TEXT,
+  ADD COLUMN IF NOT EXISTS port INTEGER,
+  ADD COLUMN IF NOT EXISTS error_message TEXT,
+  ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
+COMMIT;

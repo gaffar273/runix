@@ -2,12 +2,13 @@ services:
   postgres:
     image: postgres:16-alpine
     container_name: runix-postgres
+    restart: unless-stopped
     environment:
       POSTGRES_USER: runix
-      POSTGRES_PASSWORD: runix_password
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-runix_password}
       POSTGRES_DB: runix
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pg_data:/var/lib/postgresql/data
     networks:
@@ -16,9 +17,10 @@ services:
   redis:
     image: redis:7-alpine
     container_name: runix-redis
+    restart: unless-stopped
     command: redis-server --appendonly yes
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     networks:
       - runix-internal
 

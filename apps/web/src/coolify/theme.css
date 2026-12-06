@@ -1,0 +1,42 @@
+/* From Coolify resources/css/app.css at d79e91c97e90f9dbf2de907a9a2708fbdba9544b.
+ * Copyright 2025 Andras Bacsai. Apache-2.0. See ../../public/LICENSE.coolify.
+ * Modified for Runix by extracting the shared color variables into plain CSS.
+ */
+:root {
+    --color-warning: oklch(88.13% 0.1507 91.7);
+    --color-success: oklch(72.27% 0.192 149.58);
+    --color-error: oklch(57.71% 0.2152 27.33);
+    --color-brand: #6b16ed;
+    --color-brand-hover: #7317ff;
+    --color-brand-depth: #4a0fa3;
+    --color-brand-light: #a391ff;
+    --color-app: oklch(14.48% 0 0);
+    --color-panel: oklch(19.13% 0 0);
+    --color-surface: oklch(20.02% 0 0);
+    --color-raised: oklch(22.64% 0 0);
+    --color-selected: oklch(26.86% 0 0);
+    --color-fg: oklch(96.12% 0 0);
+    --color-fg-dim: oklch(76.99% 0 0);
+    --color-fg-faint: oklch(59.31% 0 0);
+    --color-hairline: oklch(100.0% 0 0 / 0.08);
+    --color-log: oklch(15.91% 0 0);
+}
+
+:root[data-theme="light"] {
+    color-scheme: light;
+    --color-app: #fafafa;
+    --color-panel: #ffffff;
+    --color-surface: #ffffff;
+    --color-raised: #f5f5f5;
+    --color-selected: #ede9fe;
+    --color-fg: #171717;
+    --color-fg-dim: #525252;
+    --color-fg-faint: #737373;
+    --color-hairline: #e5e5e5;
+    --color-brand-light: #6b16ed;
+    --color-success: #047857;
+    --color-warning: #a16207;
+    --color-error: #be123c;
+    --color-log: #fafafa;
+    --color-alert-text: #a31537;
+}

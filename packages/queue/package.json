@@ -1,6 +1,10 @@
 {
   "name": "@runix/queue",
-  "version": "0.0.0",
+  "version": "1.0.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
   "private": true,
   "dependencies": {
     "redis": "^6.4.0"

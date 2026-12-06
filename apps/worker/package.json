@@ -2,7 +2,13 @@
   "name": "@runix/worker",
   "version": "0.0.0",
   "private": true,
+  "scripts": {
+    "dev": "cd ../.. && tsx watch --env-file-if-exists=.env apps/worker/src/index.ts"
+  },
   "dependencies": {
+    "@runix/shared": "0.0.0",
+    "@runix/db": "1.0.0",
+    "@runix/queue": "1.0.0",
     "dockerode": "^5.0.1",
     "tar-fs": "^3.1.4"
   },

@@ -1,0 +1,16 @@
+[Unit]
+Description=Runix %i
+After=network-online.target docker.service
+Requires=docker.service
+StartLimitIntervalSec=0
+
+[Service]
+User=runix
+WorkingDirectory=/srv/runix
+EnvironmentFile=/srv/runix/.env
+ExecStart=/srv/runix/node_modules/.bin/tsx apps/%i/src/index.ts
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

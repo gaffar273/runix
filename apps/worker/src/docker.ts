@@ -1,12 +1,38 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
-
+import { spawn } from "node:child_process";
+import { runContainer, mappedPort, type ResourceLimits } from "@runix/shared/container";
 import path from "node:path";
 import { access, readFile, writeFile } from "node:fs/promises";
 
-const execFileAsync = promisify(execFile);
 
-async function ensureDockerfile(buildDir: string) {
+export function runCommandStream(
+  cmd: string,
+  args: string[],
+  onLog?: (chunk: string) => void
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args);
+
+    child.stdout.on("data", (data) => {
+      const text = data.toString();
+      process.stdout.write(text);
+      onLog?.(text);
+    });
+
+    child.stderr.on("data", (data) => {
+      const text = data.toString();
+      process.stderr.write(text);
+      onLog?.(text);
+    });
+
+    child.on("error", reject);
+    child.on("close", (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(`${cmd} ${args[0]} exited with code ${code}`));
+    });
+  });
+}
+
+async function ensureDockerfile(buildDir: string, containerPort: number) {
   const dockerfilePath = path.join(buildDir, "Dockerfile");
   try {
     await access(dockerfilePath);
@@ -35,7 +61,7 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm install
 COPY . .
-EXPOSE 3000
+EXPOSE ${containerPort}
 CMD ${cmd}
 `;
     await writeFile(dockerfilePath, defaultDockerfile);
@@ -45,34 +71,30 @@ CMD ${cmd}
 export async function buildAndRunContainer(
   slug: string,
   deploymentId: string,
-  buildDir: string
+  buildDir: string,
+  options: {
+    limits: ResourceLimits;
+    containerPort?: number;
+    envVars?: Record<string, string>;
+    onLog?: (chunk: string) => void;
+  }
 ) {
-  await ensureDockerfile(buildDir);
+  const { containerPort = 3000, envVars = {}, onLog } = options;
+  await ensureDockerfile(buildDir, containerPort);
 
-  const shortId = deploymentId.slice(0, 8);
-  const imageTag = `runix-${slug}:${shortId}`;
-  const containerName = `runix-${slug}-${shortId}`;
+  const imageTag = `runix-${slug}:${deploymentId}`;
+  const containerName = `runix-${slug}-${deploymentId}`;
 
-  console.log(`Building Docker image: ${imageTag}...`);
-  await execFileAsync("docker", ["build", "-t", imageTag, buildDir]);
+  onLog?.(`\n--- Building Docker image: ${imageTag} ---\n`);
+  await runCommandStream(
+    "docker",
+    ["build", "--progress=plain", "-t", imageTag, buildDir],
+    onLog
+  );
 
-  console.log(`Starting container: ${containerName}...`);
-  await execFileAsync("docker", [
-    "run",
-    "-d",
-    "-p",
-    "0:3000",
-    "--name",
-    containerName,
-    imageTag,
-  ]);
-
-  const { stdout } = await execFileAsync("docker", [
-    "port",
-    containerName,
-    "3000",
-  ]);
-  const port = stdout.trim().split("\n")[0].split(":").pop();
+  onLog?.(`\n--- Starting container: ${containerName} (port ${containerPort}) ---\n`);
+  await runContainer(containerName, imageTag, containerPort, envVars, options.limits);
+  const port = await mappedPort(containerName, containerPort);
 
   return {
     imageTag,

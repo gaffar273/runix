@@ -1,0 +1,646 @@
+import React, { useEffect, useRef, useState } from "react";
+import { Metrics } from "./Metrics.jsx";
+import { createRoot } from "react-dom/client";
+import "@fontsource-variable/geist";
+import "./coolify/theme.css";
+import { copyTextToClipboard } from "./coolify/clipboard.js";
+import "./style.css";
+import { api, AuthGate, KeySettings, logout, runtimeLogsUrl } from "./auth.jsx";
+
+function ResourceLimitFields({ config, onChange, disabled }) {
+  return <fieldset disabled={disabled}>
+    <legend>Container resource limits</legend>
+    {[
+      ["memoryLimitMb", "Memory (MB)", 64, 4096, 1, 256],
+      ["cpuLimit", "CPU cores", 0.1, 4, 0.01, 0.5],
+      ["pidsLimit", "Process limit", 32, 1024, 1, 128],
+    ].map(([name, label, min, max, step, initial]) => <label key={name}>{label}
+      <input name={name} type="number" min={min} max={max} step={step} required
+        {...(config ? { value: config[name], onChange: event => onChange(name, event.target.value) } : { defaultValue: initial })} />
+    </label>)}
+  </fieldset>;
+}
+
+// Adapted from Coolify's project/add-empty.blade.php.
+function CreateProject({ onCreate, onCancel }) {
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [mode, setMode] = useState("server");
+  async function submit(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const data = Object.fromEntries(new FormData(event.currentTarget));
+      await onCreate(await api("/projects", "POST", data));
+    } catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  }
+  return <><h1>New project</h1><form className="card editor" onSubmit={submit}>
+    <h2>Project details</h2>
+    <label>Project name<input name="name" required autoFocus placeholder="Storefront" /></label>
+    <label>Subdomain slug<input name="slug" required maxLength="63" pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?" placeholder="storefront" /></label>
+    <label>Git repository<input name="repoUrl" required placeholder="https://github.com/owner/repo" /></label>
+    <div className="pair"><label>Branch<input name="branch" defaultValue="main" required /></label>
+    <label>Deployment mode<select name="deploymentMode" value={mode} onChange={event => setMode(event.target.value)}><option value="server">Server</option><option value="serverless">Serverless</option><option value="static">Static site</option></select></label></div>
+    {mode !== "static" && <ResourceLimitFields disabled={busy} />}
+    {mode === "serverless" && <label>Idle timeout (seconds)<input name="idleTimeoutSec" type="number" min="1" max="2147483647" defaultValue="300" required /></label>}
+    {error && <p role="alert">{error}</p>}
+    <div className="actions"><button disabled={busy}>Create project</button><button className="quiet" type="button" onClick={onCancel}>Cancel</button></div>
+  </form></>;
+}
+
+// Adapted from Coolify's shared environment-variable view and general settings.
+function Config({ project, variables }) {
+  const [config, setConfig] = useState(null);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let current = true;
+    api("/projects/" + project.id + "/config").then(data => {
+      if (!current) return;
+      setConfig({
+        port: data.container_port,
+        memoryLimitMb: data.memory_limit_mb, cpuLimit: data.cpu_limit, pidsLimit: data.pids_limit,
+        timeout: data.idle_timeout_sec,
+        vars: Object.entries(data.env_vars).map(([key, value]) => ({ id: crypto.randomUUID(), key, value }))
+      });
+    }).catch(err => { if (current) setError(err.message); });
+    return () => { current = false; };
+  }, [project.id]);
+
+  function changeVariable(id, changes) {
+    setConfig({ ...config, vars: config.vars.map(variable => variable.id === id ? { ...variable, ...changes } : variable) });
+  }
+
+  async function save(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      const envVars = Object.fromEntries(config.vars.map(({ key, value }) => [key, value]));
+      if (variables && Object.keys(envVars).length !== config.vars.length) throw new Error("Use a different name for each variable.");
+      const changes = variables ? { envVars } : {
+        containerPort: Number(config.port), memoryLimitMb: Number(config.memoryLimitMb),
+        cpuLimit: Number(config.cpuLimit), pidsLimit: Number(config.pidsLimit),
+      };
+      if (!variables && project.deployment_mode === "serverless") changes.idleTimeoutSec = Number(config.timeout);
+      await api("/projects/" + project.id + "/config", "PATCH", changes);
+      setMessage(!variables && project.deployment_mode === "serverless" ? "Saved." : "Saved. Changes apply on the next deployment.");
+    } catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  }
+
+  return <form className="card editor" onSubmit={save}>
+    <div className="sectionTitle">
+      <h2>{variables ? "Environment variables" : "General"}</h2>
+      {config && (variables || project.deployment_mode !== "static") && <button disabled={busy}>Save</button>}
+    </div>
+    {variables && config && <>
+      <fieldset disabled={busy}>
+        {config.vars.length === 0 && <p className="empty">No environment variables configured.</p>}
+        {config.vars.map((variable, index) => <div className="variable" key={variable.id}>
+          <label>Name<input required pattern="[^=]+" value={variable.key} placeholder="API_URL" onChange={event => changeVariable(variable.id, { key: event.target.value })} /></label>
+          <label>Value<textarea rows="1" spellCheck="false" value={variable.value} onChange={event => changeVariable(variable.id, { value: event.target.value })} /></label>
+          <button className="quiet" type="button" aria-label={"Remove variable " + (index + 1)} onClick={() => setConfig({ ...config, vars: config.vars.filter(row => row.id !== variable.id) })}>Remove</button>
+        </div>)}
+        <button className="quiet" type="button" onClick={() => setConfig({ ...config, vars: [...config.vars, { id: crypto.randomUUID(), key: "", value: "" }] })}>＋ Add variable</button>
+      </fieldset>
+    </>}
+    {!variables && <>
+      <dl className="details">
+        <div><dt>Name</dt><dd>{project.name}</dd></div>
+        <div><dt>Deployment mode</dt><dd>{project.deployment_mode === "static" ? "Static site" : project.deployment_mode === "serverless" ? "Serverless" : "Server"}</dd></div>
+      </dl>
+      {config && project.deployment_mode === "serverless" && <label>Idle timeout (seconds)<input type="number" min="1" max="2147483647" required value={config.timeout} onChange={event => setConfig({ ...config, timeout: event.target.value })} /></label>}
+      {config && project.deployment_mode !== "static" && <ResourceLimitFields config={config} disabled={busy}
+        onChange={(name, value) => setConfig({ ...config, [name]: value })} />}
+      {config && project.deployment_mode !== "static" && <label>Container port<input className="port" type="number" min="1" max="65535" required value={config.port} onChange={event => setConfig({ ...config, port: event.target.value })} /></label>}
+    </>}
+    {!config && !error && (variables || project.deployment_mode !== "static") && <p>Loading configuration…</p>}
+    {error && <p role="alert">{error}</p>}
+    {message && <span role="status">{message}</span>}
+  </form>;
+}
+
+const configurationSections = [
+  ["", "General"],
+  ["domains", "Domains"],
+  ["environment", "Environment variables"],
+  ["source", "Git source"],
+  ["webhooks", "Webhooks"]
+];
+
+// Adapted from Coolify's application/configuration.blade.php.
+function ProjectConfiguration({ project, section }) {
+  const settingsLink = "#project/" + project.id + "/settings";
+  let content;
+  if (section === "domains") {
+    content = <section className="card editor">
+      <h2>Domains</h2>
+      <dl className="details"><div><dt>App URL</dt><dd>
+        {project.active_deployment_id ? <a href={project.url} target="_blank" rel="noreferrer">{project.url}</a> : <code>{project.url}</code>}
+      </dd></div></dl>
+    </section>;
+  } else if (section === "source") {
+    content = <section className="card editor">
+      <h2>Git source</h2>
+      <dl className="details">
+        <div><dt>Repository</dt><dd><code>{project.repo_url || "No repository configured"}</code></dd></div>
+        <div><dt>Branch</dt><dd><code>{project.branch}</code></dd></div>
+      </dl>
+    </section>;
+  } else if (section === "webhooks") {
+    const endpoint = new URL("/webhooks/github", location.origin).href;
+    content = <section className="card editor">
+      <h2>GitHub webhook</h2>
+      <label>Payload URL<input readOnly value={endpoint} onFocus={event => event.currentTarget.select()} /></label>
+      <p className="empty">Use JSON and push events. Set the same secret in GitHub and <code>GITHUB_WEBHOOK_SECRET</code> on this Runix instance.</p>
+      <p className="empty">Pushes to <code>{project.branch}</code> deploy automatically when GitHub can reach this URL.</p>
+    </section>;
+  } else {
+    content = <Config key={section} project={project} variables={section === "environment"} />;
+  }
+  return <div className="configurationLayout">
+    <nav className="configurationNav" aria-label="Project configuration">
+      {configurationSections.map(([slug, label]) =>
+        <a className={"nav " + (slug === section ? "active" : "")}
+          aria-current={slug === section ? "page" : undefined}
+          href={settingsLink + (slug ? "/" + slug : "")} key={slug}>{label}</a>)}
+    </nav>
+    <div className="configurationContent">{content}</div>
+  </div>;
+}
+
+// Adapted from Coolify's application/deployment/index.blade.php.
+function ProjectDeployments({ project, history, rollback, busy }) {
+  const [search, setSearch] = useState("");
+  const [status, setStatus] = useState("all");
+  const query = search.trim().toLowerCase();
+  const matches = history?.filter(deployment =>
+    (status === "all" || deployment.status === status) &&
+    (deployment.id.includes(query) || (deployment.commit_sha ?? "manual").includes(query))
+  );
+  return <section aria-label="Deployment history">
+    <div className="sectionTitle"><h2>Deployments</h2></div>
+    <div className="projectToolbar">
+      <input type="search" aria-label="Search deployments" placeholder="Search by deployment or commit" value={search} onChange={event => setSearch(event.target.value)} />
+      <select aria-label="Deployment status" value={status} onChange={event => setStatus(event.target.value)}>
+        <option value="all">All statuses</option>
+        <option value="queued">Queued</option>
+        <option value="building">Building</option>
+        <option value="live">Live</option>
+        <option value="sleeping">Sleeping</option>
+        <option value="failed">Failed</option>
+      </select>
+    </div>
+    {matches?.length ? <div className="deploymentGroup">
+      <div className="eventColumns"><span>Deployment</span><span>Source</span><span>Status</span><span>Created</span></div>
+      {matches.map(deployment => <div className="deploymentEvent" key={deployment.id}>
+        <strong><a href={deploymentLink({ ...deployment, project_id: project.id })}><code>{deployment.id.slice(0, 8)}</code></a>
+          {deployment.active && " (active)"}</strong>
+        <small className="eventSource"><code>{deployment.commit_sha?.slice(0, 7) || "Manual"}</code></small>
+        <DeploymentStatus status={deployment.status} />
+        <div className="deploymentActions"><time dateTime={deployment.created_at}>{new Date(deployment.created_at).toLocaleString()}</time>
+          {deployment.can_rollback && <button className="quiet" disabled={busy} onClick={() => rollback(deployment.id)}>Rollback</button>}
+        </div>
+      </div>)}
+    </div> : <p className="card empty">{history === null ? "Loading deployments…" : history.length ? "No deployments match these filters." : "No deployments yet."}</p>}
+  </section>;
+}
+
+function Project({ project, page, detail, refreshProjects }) {
+  const [history, setHistory] = useState(null);
+  const [logs, setLogs] = useState(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const [runtimeId, setRuntimeId] = useState(null);
+  const deploymentsPage = page === "deployments";
+  const id = deploymentsPage ? detail : "";
+  const logStatus = logs?.id === id ? logs : null;
+
+  useEffect(() => {
+    if (!deploymentsPage || id) return;
+    let current = true;
+    let timer;
+    async function poll() {
+      try {
+        const rows = await api("/projects/" + project.id + "/deployments");
+        if (current) setHistory(rows);
+      } catch (err) { if (current) setError(err.message); }
+      if (current) timer = setTimeout(poll, 3000);
+    }
+    poll();
+    return () => { current = false; clearTimeout(timer); };
+  }, [project.id, deploymentsPage, id, revision]);
+
+  useEffect(() => {
+    if (!id) return;
+    let current = true;
+    let timer;
+    async function poll() {
+      try {
+        const data = await api("/deployments/" + id + "/logs");
+        if (current) setLogs(data);
+      } catch (err) { if (current) setError(err.message); }
+      if (current) timer = setTimeout(poll, 3000);
+    }
+    poll();
+    return () => { current = false; clearTimeout(timer); };
+  }, [id]);
+
+  async function rollback(deploymentId) {
+    setBusy(true);
+    setError("");
+    try {
+      await api("/projects/" + project.id + "/rollback", "POST", { deploymentId });
+      setRevision(value => value + 1);
+      await refreshProjects();
+    } catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  }
+
+  async function deploy() {
+    setBusy(true);
+    setError("");
+    try {
+      const deployment = await api("/deployments", "POST", { projectId: project.id });
+      location.hash = deploymentLink(deployment);
+    } catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  }
+
+  const projectLink = "#project/" + project.id;
+  const isLive = Boolean(project.active_deployment_id) || logStatus?.status === "live" || history?.some(deployment => deployment.status === "live");
+  return <>
+    <div className="projectTitle resourceTitle">
+      <div className="resourceIdentity">
+        <h1>{project.name}</h1>
+        <DeploymentStatus status={project.active_status ?? (isLive ? "live" : "inactive")} />
+      </div>
+      <div className="resourceActions">
+        {isLive && <a className="quiet actionLink" href={project.url} target="_blank" rel="noreferrer">Open app ↗</a>}
+        <button onClick={deploy} disabled={busy}>{busy ? "Queuing…" : "Deploy"}</button>
+      </div>
+    </div>
+    <p className="resourceSource">{project.repo_url.replace(/^https:\/\/github\.com\//, "")} <span aria-hidden="true">·</span> <code>{project.branch}</code></p>
+    <div className="tabs">
+      <a className={!deploymentsPage && page !== "metrics" ? "current" : ""} href={projectLink + "/settings"}>Configuration</a>
+      <a className={deploymentsPage ? "current" : ""} href={projectLink + "/deployments"}>Deployments</a>
+      <a className={page === "metrics" ? "current" : ""} href={projectLink + "/metrics"}>Metrics</a>
+    </div>
+    {error && <p role="alert">{error}</p>}
+    {page === "metrics" ? <Metrics projectId={project.id} /> : id ? <>
+      <a className="backLink" href={projectLink + "/deployments"}>← Deployments</a>
+      <div className="tabs" aria-label="Deployment logs">
+        <button className={runtimeId !== id ? "current" : ""} onClick={() => setRuntimeId(null)}>Build logs</button>
+        {project.deployment_mode !== "static" && <button className={runtimeId === id ? "current" : ""}
+          onClick={() => setRuntimeId(id)}>Runtime Logs</button>}
+      </div>
+      {runtimeId === id ? <RuntimeLogs key={id} deploymentId={id} available={logStatus?.has_container} /> :
+        <BuildLogs key={id} deploymentId={id} logs={logStatus} />}
+    </> : deploymentsPage ? <ProjectDeployments project={project} history={history} rollback={rollback} busy={busy} /> :
+      <ProjectConfiguration project={project} section={detail || ""} />}
+  </>;
+}
+
+function deploymentLink(deployment) {
+  return "#project/" + deployment.project_id + "/deployments/" + deployment.id;
+}
+
+function RuntimeLogs({ deploymentId, available }) {
+  const [lines, setLines] = useState([]);
+  const [status, setStatus] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const output = useRef(null);
+  useEffect(() => {
+    if (!available) return;
+    setLines([]);
+    setStatus("Connecting…");
+    const source = new EventSource(runtimeLogsUrl(deploymentId));
+    source.onopen = () => setStatus("Connected");
+    source.onmessage = event => setLines(previous => [...previous.slice(-1999), event.data]);
+    function finish(message) {
+      source.close();
+      setStatus(message);
+    }
+    source.addEventListener("end", event => finish(event.data));
+    source.onerror = () => finish("Connection closed");
+    return () => source.close();
+  }, [deploymentId, available, attempt]);
+  useEffect(() => {
+    if (output.current) output.current.scrollTop = output.current.scrollHeight;
+  }, [lines]);
+  return <section className="console">
+    <div className="consoleHeader"><h2>Runtime Logs</h2>
+      {available && <span role="status">{status}</span>}
+      {available && status !== "Connected" && status !== "Connecting…" &&
+        <button className="quiet" onClick={() => setAttempt(value => value + 1)}>Reconnect</button>}
+    </div>
+    <pre ref={output}>{available === undefined ? "Loading…" : !available ? "This deployment has no active container." :
+      lines.length ? lines.join("\n") : "Waiting for container output…"}</pre>
+  </section>;
+}
+
+// Adapted from Coolify's application/deployment/show.blade.php.
+function BuildLogs({ deploymentId, logs }) {
+  const [message, setMessage] = useState("");
+  const [search, setSearch] = useState("");
+  const [follow, setFollow] = useState(true);
+  const output = useRef(null);
+  const text = [logs?.build_logs, logs?.error_message].filter(Boolean).join("\n");
+  const query = search.trim().toLowerCase();
+  const visible = query ? text.split("\n").filter(line => line.toLowerCase().includes(query)).join("\n") : text;
+
+  useEffect(() => {
+    if (follow && !query && output.current) output.current.scrollTop = output.current.scrollHeight;
+  }, [follow, query, text]);
+
+  async function copyLogs() {
+    try {
+      await copyTextToClipboard(visible);
+      setMessage("Copied");
+    } catch {
+      setMessage("Clipboard unavailable");
+    }
+  }
+  function downloadLogs() {
+    const url = URL.createObjectURL(new Blob([visible], { type: "text/plain" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = deploymentId + ".log";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+  }
+  return <section className="console">
+    <div className="consoleHeader">
+      <h2>Build logs {deploymentId && <code>{deploymentId.slice(0, 8)}</code>}</h2>
+      {logs?.status && <DeploymentStatus status={logs.status} />}
+    </div>
+    <div className="logToolbar">
+      <input type="search" aria-label="Find in build logs" placeholder="Find in logs…" value={search} onChange={event => setSearch(event.target.value)} />
+      <label className="logFollow"><input type="checkbox" checked={follow} onChange={event => setFollow(event.target.checked)} />Follow</label>
+      <div className="logActions">
+        <button className="quiet" disabled={!visible} onClick={copyLogs}>Copy logs</button>
+        <button className="quiet" disabled={!visible} onClick={downloadLogs}>Download</button>
+      </div>
+    </div>
+    {message && <small role="status">{message}</small>}
+    <pre ref={output}>{visible || (query && text ? "No lines match your search." : "Waiting for build output…")}</pre>
+  </section>;
+}
+
+// Adapted from Coolify's status-badge.blade.php. See LICENSE.coolify.
+function DeploymentStatus({ status }) {
+  const labels = { live: "Live", sleeping: "Sleeping", failed: "Failed", building: "Building", queued: "Queued", inactive: "No live app" };
+  return <span className={"deploymentStatus " + status}><i aria-hidden="true" />{labels[status]}</span>;
+}
+
+// Adapted from Coolify's dashboard/active-deployments.blade.php.
+function DeploymentFeed({ deployments, error, limit }) {
+  if (error) return <p className="card" role="alert">{error}</p>;
+  if (!deployments) return <p className="card empty">Loading deployments…</p>;
+  if (!deployments.length) return <p className="card empty">No deployments yet.</p>;
+
+  const active = deployments.filter(deployment => ["building", "queued"].includes(deployment.status));
+  const recent = deployments.filter(deployment => !["building", "queued"].includes(deployment.status));
+  return <div className="deploymentFeed">
+    {[["Active", active], ["Recent", recent]].map(([label, items]) => items.length > 0 && (
+      <section className="deploymentGroup" aria-label={label + " deployments"} key={label}>
+        <h3>{label}</h3>
+        <div className="eventColumns"><span>Project</span><span>Source</span><span>Status</span><span>Created</span></div>
+        {items.slice(0, limit).map(deployment => <a key={deployment.id} className="deploymentEvent" href={deploymentLink(deployment)}>
+          <strong>{deployment.project_name}</strong>
+          <small className="eventSource"><code>{deployment.commit_sha ? deployment.commit_sha.slice(0, 7) : "Manual"}</code></small>
+          <DeploymentStatus status={deployment.status} />
+          <time dateTime={deployment.created_at}>{new Date(deployment.created_at).toLocaleString()}</time>
+        </a>)}
+      </section>
+    ))}
+  </div>;
+}
+
+function Workspace({ projects, deploymentsOnly }) {
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState("all");
+  const [view, setView] = useState("grid");
+  const [deployments, setDeployments] = useState(null);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let current = true;
+    let timer;
+    async function poll() {
+      try {
+        const rows = await api("/deployments");
+        if (current) {
+          setDeployments(rows);
+          setError("");
+        }
+      } catch (err) {
+        if (current) setError(err.message);
+      }
+      if (current) timer = setTimeout(poll, 5000);
+    }
+    poll();
+    return () => { current = false; clearTimeout(timer); };
+  }, []);
+
+  if (deploymentsOnly) {
+    return <>
+      <h1>Deployments</h1>
+      <DeploymentFeed deployments={deployments} error={error} />
+    </>;
+  }
+
+  const query = search.trim().toLowerCase();
+  const matches = projects.filter(project =>
+    (filter === "all" || (project.active_status ?? "inactive") === filter) &&
+    [project.name, project.slug, project.repo_url].some(value => value.toLowerCase().includes(query))
+  );
+  const liveCount = projects.filter(project => project.active_status === "live").length;
+  return <>
+    <div className="projectTitle workspaceTitle"><h1>Dashboard</h1><a className="primary" href="#new">＋ New project</a></div>
+    <section className="projectCatalog" aria-labelledby="projects-heading">
+      <div className="sectionTitle">
+        <h2 id="projects-heading">Projects <span className="count">{projects.length}</span></h2>
+        <small>{liveCount} live</small>
+      </div>
+      <div className="projectToolbar">
+        <input aria-label="Search projects" type="search" placeholder="Search projects…" value={search} onChange={event => setSearch(event.target.value)} />
+        <select aria-label="Filter projects" value={filter} onChange={event => setFilter(event.target.value)}>
+          <option value="all">All projects</option>
+          <option value="live">Live apps</option>
+          <option value="sleeping">Sleeping apps</option>
+          <option value="inactive">No live app</option>
+        </select>
+        <div className="viewSwitch" role="group" aria-label="Project layout">
+          <button type="button" aria-pressed={view === "grid"} onClick={() => setView("grid")}>Grid</button>
+          <button type="button" aria-pressed={view === "list"} onClick={() => setView("list")}>List</button>
+        </div>
+      </div>
+        {/* Project card structure adapted from Coolify's dashboard.blade.php. */}
+        <div className={"grid " + (view === "list" ? "listView" : "")}>
+          {matches.map(project => {
+            const hostname = new URL(project.url).host;
+            const projectLink = "#project/" + project.id;
+            return <article className="tile" key={project.id}>
+              <a className="tileHead" href={projectLink}>
+                <span className="avatar" aria-hidden="true">{project.name.slice(0, 1).toUpperCase()}</span>
+                <div><strong>{project.name}</strong><small>{hostname}</small></div>
+              </a>
+              <small className="tileRepo" title={project.repo_url}>{project.repo_url.replace(/^https:\/\/github\.com\//, "") || "No repository"}</small>
+              <div className="tileFoot">
+                <DeploymentStatus status={project.active_status ?? "inactive"} />
+                <a className="tileSettings" href={projectLink + "/settings"} aria-label={"Settings for " + project.name} title="Project settings">⚙</a>
+              </div>
+            </article>;
+          })}
+        </div>
+        {!matches.length && <p className="card empty">{projects.length ? "No projects match these filters." : "Add a project to connect your first repository."}</p>}
+    </section>
+    <section className="workspaceDeployments" aria-labelledby="deployments-heading">
+      <div className="sectionTitle"><h2 id="deployments-heading">Deployments</h2><a href="#deployments">View all →</a></div>
+      <DeploymentFeed deployments={deployments} error={error} limit={5} />
+    </section>
+  </>;
+}
+
+// Adapted from the Coolify navbar's global search and resource navigation.
+function Sidebar({ projects, project, route, page, detail }) {
+  const [search, setSearch] = useState("");
+  const dialog = useRef(null);
+  const input = useRef(null);
+  const projectLink = project ? "#project/" + project.id : "";
+  const creating = route === "new";
+
+  function openSearch() {
+    if (dialog.current.open) return;
+    setSearch("");
+    dialog.current.showModal();
+    input.current.focus();
+  }
+  useEffect(() => {
+    const shortcut = event => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        openSearch();
+      }
+    };
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, []);
+
+  const entries = [
+    ["#overview", "Dashboard"],
+    ["#deployments", "Deployments"],
+    ["#settings", "Settings"],
+    ["#new", "New project"],
+    ...(project ? [
+      [projectLink + "/deployments", project.name + " / Deployments"],
+      ...configurationSections.map(([slug, label]) => [
+        projectLink + "/settings" + (slug ? "/" + slug : ""), project.name + " / " + label
+      ])
+    ] : []),
+    ...projects.map(item => ["#project/" + item.id, item.name])
+  ];
+  const results = entries.filter(([, label]) => label.toLowerCase().includes(search.trim().toLowerCase())).slice(0, 12);
+
+  return <aside>
+    <a className="brand" href="#overview"><span className="logo">R</span> Runix</a>
+    <div className="sidebarSearch">
+      <button className="quiet" type="button" onClick={openSearch}>Search <kbd>Ctrl/⌘ K</kbd></button>
+    </div>
+    {project ? <nav className="sideNavigation" aria-label="Project">
+      <a className="nav" href="#overview">← Dashboard</a>
+      <small className="group">{project.name}</small>
+      <a className={"nav " + (page !== "deployments" && page !== "metrics" && !detail ? "active" : "")} href={projectLink + "/settings"}>Configuration</a>
+      <a className={"nav " + (page === "deployments" ? "active" : "")} href={projectLink + "/deployments"}>Deployments</a>
+      <a className={"nav " + (page === "settings" && detail === "environment" ? "active" : "")} href={projectLink + "/settings/environment"}>Environment variables</a>
+    </nav> : <nav className="sideNavigation" aria-label="Workspace">
+      <a className={"nav " + (!creating && route !== "deployments" && route !== "settings" ? "active" : "")} href="#overview">▦ <span>Dashboard</span></a>
+      <a className={"nav " + (route === "settings" ? "active" : "")} href="#settings">⚙ <span>Settings</span></a>
+      <a className={"nav " + (route === "deployments" ? "active" : "")} href="#deployments">↥ <span>Deployments</span></a>
+      <a className={"nav " + (creating ? "active" : "")} href="#new">＋ <span>New project</span></a>
+      <small className="group">Projects</small>
+      {projects.map(item => <a key={item.id} className="nav" href={"#project/" + item.id}><i className="navDot" />{item.name}</a>)}
+    </nav>}
+    <dialog className="searchDialog" ref={dialog} aria-label="Search Runix">
+      <form onSubmit={event => {
+        event.preventDefault();
+        if (!results.length) return;
+        dialog.current.close();
+        location.hash = results[0][0];
+      }}>
+        <div className="searchBox">
+          <input ref={input} type="search" aria-label="Search Runix" placeholder="Find a project or page…" value={search} onChange={event => setSearch(event.target.value)} />
+          <button className="quiet" type="button" onClick={() => dialog.current.close()}>Close</button>
+        </div>
+        <div className="searchResults">
+          {results.length ? results.map(([href, label]) =>
+            <a href={href} key={href} className="nav" onClick={() => dialog.current.close()}>{label} <span aria-hidden="true">→</span></a>) :
+            <p className="empty">No matching pages.</p>}
+        </div>
+      </form>
+    </dialog>
+  </aside>;
+}
+
+function Dashboard() {
+  const [projects, setProjects] = useState(null);
+  const [route, setRoute] = useState(location.hash.slice(1));
+  const [error, setError] = useState("");
+  const [collapsed, setCollapsed] = useState(false);
+  const [theme, setTheme] = useState(() => localStorage.getItem("runix-theme") === "light" ? "light" : "dark");
+  const nextTheme = theme === "dark" ? "light" : "dark";
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    document.querySelector('meta[name="theme-color"]').content = theme === "dark" ? "#141414" : "#ffffff";
+    localStorage.setItem("runix-theme", theme);
+  }, [theme]);
+
+  async function load() {
+    setError("");
+    try { setProjects(await api("/projects")); }
+    catch (err) { setError(err.message); }
+  }
+  useEffect(() => {
+    const navigate = () => setRoute(location.hash.slice(1));
+    window.addEventListener("hashchange", navigate);
+    return () => window.removeEventListener("hashchange", navigate);
+  }, []);
+  useEffect(() => { load(); }, [route]);
+  const hasServerless = projects?.some(project => project.deployment_mode === "serverless");
+  useEffect(() => {
+    if (!hasServerless) return;
+    const timer = setInterval(load, 5000);
+    return () => clearInterval(timer);
+  }, [hasServerless]);
+  const [, id, page, detail] = route.split("/");
+  const project = projects?.find(p => p.id === id);
+  const creating = route === "new";
+  const deploymentsOnly = route === "deployments";
+  const settings = route === "settings";
+  const home = !creating && !project && !deploymentsOnly && !settings;
+  return <div className={"shell " + (collapsed ? "collapsed" : "")}>
+    <Sidebar projects={projects ?? []} project={project} route={route} page={page} detail={detail} />
+    <div className="content"><header>
+      <button aria-label="Toggle sidebar" aria-expanded={!collapsed} className="toggle" onClick={() => setCollapsed(!collapsed)}>◧</button>
+      <span className="divider">/</span><a href="#overview">Workspace</a>
+      {!home && <><span className="divider">/</span><span className="crumb">{project?.name || (settings ? "Settings" : deploymentsOnly ? "Deployments" : "New project")}</span></>}
+      <button className="quiet themeToggle" type="button" aria-label={"Switch to " + nextTheme + " theme"} onClick={() => setTheme(nextTheme)}>
+        <span aria-hidden="true">{nextTheme === "light" ? "☀" : "☾"}</span>
+        {nextTheme === "light" ? "Light mode" : "Dark mode"}
+      </button>
+      <button className="quiet" onClick={logout}>Logout / Switch Key</button>
+    </header>
+    <main>{error && <p role="alert">{error} <button onClick={load}>Retry</button></p>}
+      {settings ? <KeySettings /> : creating ? <CreateProject onCancel={() => { location.hash = "overview"; }} onCreate={async p => { await load(); location.hash = "project/" + p.id; }} /> :
+        project ? <Project key={project.id} project={project} page={page} detail={detail} refreshProjects={load} /> : projects ? <Workspace projects={projects} deploymentsOnly={deploymentsOnly} /> : !error && <p>Loading projects…</p>}
+    </main></div></div>;
+}
+
+createRoot(document.getElementById("root")).render(<AuthGate dashboard={Dashboard} />);
