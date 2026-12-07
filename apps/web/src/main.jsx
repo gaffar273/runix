@@ -22,6 +22,24 @@ function ResourceLimitFields({ config, onChange, disabled }) {
   </fieldset>;
 }
 
+/** How to deploy a folder from a computer, with commands for this server. */
+function CliDeploy() {
+  const origin = location.origin;
+  const commands = [
+    `npm install -g ${origin}/runix-cli.tgz`,
+    `runix login --url ${origin} --key <API key from Settings>`,
+    "cd my-project",
+    "runix deploy",
+  ].join("\n");
+  return <details className="card editor cliDeploy">
+    <summary><strong>Deploy a folder from your computer</strong> <small className="empty">· no Git needed</small></summary>
+    <p className="empty">Needs Node.js 20 or newer. The first <code>runix deploy</code> creates the project and remembers it in
+      a <code>.runix</code> folder; run it again to ship changes. In a Git repository it follows <code>.gitignore</code>.</p>
+    <pre className="commands">{commands}</pre>
+    <button type="button" className="quiet" onClick={() => copyTextToClipboard(commands)}>Copy commands</button>
+  </details>;
+}
+
 // Adapted from Coolify's project/add-empty.blade.php.
 function CreateProject({ onCreate, onCancel }) {
   const [error, setError] = useState("");
@@ -54,6 +72,8 @@ function CreateProject({ onCreate, onCancel }) {
       <h2>Import Git repository</h2>
       <RepoPicker onPick={pick} />
     </section>
+    <CliDeploy />
+    <p className="divider-or">or enter the details yourself</p>
     <form className="card editor" onSubmit={submit}>
     <h2>Project details</h2>
     <label>Project name<input name="name" required autoFocus placeholder="Storefront" value={fields.name} onChange={change("name")} /></label>
@@ -187,7 +207,8 @@ function ProjectConfiguration({ project, section }) {
     content = <section className="card editor">
       <h2>Git source</h2>
       <dl className="details">
-        <div><dt>Repository</dt><dd><code>{project.repo_url || "No repository configured"}</code></dd></div>
+        <div><dt>Repository</dt><dd>{project.repo_url ? <code>{project.repo_url}</code> :
+          <>None: this project is deployed by uploading a folder with <code>runix deploy</code>. Deploy rebuilds the last upload.</>}</dd></div>
         <div><dt>Branch</dt><dd><code>{project.branch}</code></dd></div>
       </dl>
     </section>;
@@ -325,7 +346,8 @@ function Project({ project, page, detail, refreshProjects }) {
         <button onClick={deploy} disabled={busy}>{busy ? "Queuing…" : "Deploy"}</button>
       </div>
     </div>
-    <p className="resourceSource">{project.repo_url.replace(/^https:\/\/github\.com\//, "")} <span aria-hidden="true">·</span> <code>{project.branch}</code></p>
+    <p className="resourceSource">{project.repo_url ? <>{project.repo_url.replace(/^https:\/\/github\.com\//, "")} <span aria-hidden="true">·</span> <code>{project.branch}</code></> :
+      <>Uploaded folder <span aria-hidden="true">·</span> <code>runix deploy</code></>}</p>
     <div className="tabs">
       <a className={!deploymentsPage && page !== "metrics" ? "current" : ""} href={projectLink + "/settings"}>Configuration</a>
       <a className={deploymentsPage ? "current" : ""} href={projectLink + "/deployments"}>Deployments</a>
@@ -542,7 +564,7 @@ function Workspace({ projects, deploymentsOnly }) {
                 <span className="avatar" aria-hidden="true">{project.name.slice(0, 1).toUpperCase()}</span>
                 <div><strong>{project.name}</strong><small>{hostname}</small></div>
               </a>
-              <small className="tileRepo" title={project.repo_url}>{project.repo_url.replace(/^https:\/\/github\.com\//, "") || "No repository"}</small>
+              <small className="tileRepo" title={project.repo_url}>{project.repo_url.replace(/^https:\/\/github\.com\//, "") || "Uploaded folder"}</small>
               <div className="tileFoot">
                 <DeploymentStatus status={project.active_status ?? "inactive"} />
                 <a className="tileSettings" href={projectLink + "/settings"} aria-label={"Settings for " + project.name} title="Project settings">⚙</a>

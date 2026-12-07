@@ -1,8 +1,16 @@
 {
   "name": "@runix/cli",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
+  "description": "Deploy folders and manage projects on a Runix server",
   "bin": { "runix": "./dist/index.js" },
-  "scripts": { "prepare": "npm run build", "build": "tsc -p tsconfig.json", "dev": "tsx src/index.ts" }
+  "files": ["dist"],
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "prepare": "npm run build",
+    "build": "tsc -p tsconfig.json",
+    "dev": "tsx src/index.ts",
+    "pack:web": "npm pack --silent --pack-destination ../web/dist && node -e \"require('fs').renameSync('../web/dist/runix-cli-0.1.0.tgz', '../web/dist/runix-cli.tgz')\""
+  }
 }

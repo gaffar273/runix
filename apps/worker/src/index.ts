@@ -4,6 +4,8 @@ import { projectUrl } from "@runix/shared/domain";
 import { activateDeployment, db, githubRepo, migrate, repoToken } from "@runix/db";
 import { createRedisClient, DEPLOY_STREAM, enqueueDeployment, type RedisClient } from "@runix/queue";
 import { cloneRepo } from "./git.js";
+import { extractUpload } from "./archive.js";
+import path from "node:path";
 import { buildAndRunContainer } from "./docker.js";
 import { buildStaticSite } from "./static.js";
 import { startIdleReaper } from "./reaper.js";
@@ -93,7 +95,7 @@ async function processMessage(redis: RedisClient, messageId: string, deploymentI
 
   try {
     const { rows: [project] } = await db.query(
-      `SELECT d.id, d.project_id, d.commit_sha, d.status,
+      `SELECT d.id, d.project_id, d.commit_sha, d.status, d.source_archive,
               p.slug, p.repo_url, p.branch, p.deployment_mode, p.container_port, p.health_check_path,
               p.env_vars, p.memory_limit_mb, p.cpu_limit, p.pids_limit
        FROM deployments d JOIN projects p ON d.project_id = p.id
@@ -129,17 +131,33 @@ async function processMessage(redis: RedisClient, messageId: string, deploymentI
     current = controller;
     console.log("Building deployment:", deploymentId);
 
-    appendLog(`Cloning ${project.repo_url} (${project.commit_sha?.slice(0, 7) ?? project.branch})...\n`);
-    const token = await repoToken(project.repo_url).catch(error => {
-      appendLog(`Could not get GitHub access (${error.message}); trying without it\n`);
-      return null;
-    });
-    if (token) appendLog("Using the Runix GitHub App for access\n");
-    const checkout = await cloneRepo(deploymentId, project.repo_url, project.branch, project.commit_sha, controller.signal, token)
-      .catch(error => { throw explainCloneError(error, project.repo_url, Boolean(token)); });
-    buildDir = checkout.buildDir;
-    appendLog(`Checked out commit ${checkout.commitSha.slice(0, 7)}\n`);
-    await db.query("UPDATE deployments SET commit_sha = COALESCE(commit_sha, $2) WHERE id = $1", [deploymentId, checkout.commitSha]);
+    if (project.source_archive) {
+      // A folder uploaded with `runix deploy`. The archive path comes from the API, but is checked anyway.
+      const uploads = path.resolve("data", "uploads");
+      const archive = path.resolve(project.source_archive);
+      if (path.relative(uploads, archive).startsWith("..")) throw new Error("Upload archive is outside data/uploads");
+      buildDir = path.join(process.cwd(), "tmp", "builds", deploymentId);
+      await rm(buildDir, { recursive: true, force: true });
+      appendLog("Unpacking the uploaded folder...\n");
+      const files = await extractUpload(archive, buildDir).catch(error => {
+        throw (error as NodeJS.ErrnoException).code === "ENOENT"
+          ? new Error("The uploaded files were cleaned up. Upload again with runix deploy.") : error;
+      });
+      appendLog(`Unpacked ${files} files\n`);
+    } else {
+      if (!project.repo_url) throw new Error("This project has no repository and no upload. Deploy it with runix deploy.");
+      appendLog(`Cloning ${project.repo_url} (${project.commit_sha?.slice(0, 7) ?? project.branch})...\n`);
+      const token = await repoToken(project.repo_url).catch(error => {
+        appendLog(`Could not get GitHub access (${error.message}); trying without it\n`);
+        return null;
+      });
+      if (token) appendLog("Using the Runix GitHub App for access\n");
+      const checkout = await cloneRepo(deploymentId, project.repo_url, project.branch, project.commit_sha, controller.signal, token)
+        .catch(error => { throw explainCloneError(error, project.repo_url, Boolean(token)); });
+      buildDir = checkout.buildDir;
+      appendLog(`Checked out commit ${checkout.commitSha.slice(0, 7)}\n`);
+      await db.query("UPDATE deployments SET commit_sha = COALESCE(commit_sha, $2) WHERE id = $1", [deploymentId, checkout.commitSha]);
+    }
 
     const envVars = project.env_vars ?? {};
     const options = { envVars, onLog: appendLog, signal: controller.signal };

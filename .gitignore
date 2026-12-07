@@ -17,6 +17,7 @@ npm-debug.log*
 # Temporary deployment builds
 /tmp/
 /data/static/
+/data/uploads/
 
 # OS metadata
 .DS_Store
