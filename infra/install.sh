@@ -28,11 +28,12 @@ CREDENTIALS=/root/runix-credentials.txt
 
 bold=$'\e[1m'; green=$'\e[32m'; yellow=$'\e[33m'; red=$'\e[31m'; reset=$'\e[0m'
 [ -t 1 ] || { bold=; green=; yellow=; red=; reset=; }
-step() { printf '\n%s==> %s%s\n' "$bold" "$*" "$reset"; }
+CURRENT_STEP="Starting"
+step() { CURRENT_STEP="$*"; printf '\n%s==> %s%s\n' "$bold" "$*" "$reset"; }
 info() { printf '    %s\n' "$*"; }
 warn() { printf '%s    ! %s%s\n' "$yellow" "$*" "$reset" >&2; }
 die()  { printf '%sError: %s%s\n' "$red" "$*" "$reset" >&2; exit 1; }
-trap 'die "line $LINENO: \"$BASH_COMMAND\" failed. Fix the cause and run the installer again; it resumes safely."' ERR
+trap 'die "Step \"$CURRENT_STEP\" failed (see the output above). Fix the cause and run the installer again; it resumes safely."' ERR
 
 usage() { sed -n '2,19p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; exit 0; }
 
