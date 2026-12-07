@@ -1,0 +1,5 @@
+# Files executed or parsed on Linux must keep LF line endings, even in Windows checkouts.
+*.sh text eol=lf
+infra/Caddyfile text eol=lf
+infra/*.service text eol=lf
+*.sql text eol=lf
