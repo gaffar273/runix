@@ -1,17 +1,216 @@
 import { rm } from "node:fs/promises";
+import { hostname } from "node:os";
 import { projectUrl } from "@runix/shared/domain";
-import { activateDeployment, db } from "@runix/db";
-import { createRedisClient, DEPLOY_STREAM } from "@runix/queue";
+import { activateDeployment, db, migrate } from "@runix/db";
+import { createRedisClient, DEPLOY_STREAM, enqueueDeployment, type RedisClient } from "@runix/queue";
 import { cloneRepo } from "./git.js";
 import { buildAndRunContainer } from "./docker.js";
 import { buildStaticSite } from "./static.js";
-
 import { startIdleReaper } from "./reaper.js";
+import { pruneProjectArtifacts, startJanitor } from "./janitor.js";
 
 const GROUP = "runix-workers";
-const CONSUMER = "worker-1";
+// Unique per process, so several workers (or a restarted one) never share pending messages.
+const CONSUMER = `${hostname()}-${process.pid}`;
+const BUILD_TIMEOUT_MS = (Number(process.env.RUNIX_BUILD_TIMEOUT_SEC) || 1200) * 1000;
+const MAX_LOG_BYTES = 4 * 1024 * 1024;
+const HEARTBEAT_MS = 5_000;
+// A building deployment whose worker sent no heartbeat for this long belongs to a dead worker.
+const STALE_BUILD = "2 minutes";
+// A delivered message nobody acknowledged for this long is taken over by another worker.
+const RECLAIM_IDLE_MS = 5 * 60_000;
+
+class Shutdown extends Error { constructor() { super("Worker is shutting down"); } }
+class Cancelled extends Error { constructor() { super("Deployment cancelled"); } }
+
+let shuttingDown = false;
+let current: AbortController | null = null;
+
+async function processMessage(redis: RedisClient, messageId: string, deploymentId: string) {
+  let buildDir: string | null = null;
+  let logBuffer = "";
+  let logBytes = 0;
+  let truncated = false;
+  let pendingFlush: Promise<unknown> | undefined;
+  let claimed = false;
+  let acknowledge = true;
+  const controller = new AbortController();
+
+  const appendLog = (chunk: string) => {
+    process.stdout.write(chunk);
+    if (truncated) return;
+    logBytes += Buffer.byteLength(chunk);
+    if (logBytes > MAX_LOG_BYTES) {
+      truncated = true;
+      logBuffer += `\n[Build log truncated at ${MAX_LOG_BYTES / 1024 / 1024} MB. The build continues.]\n`;
+      return;
+    }
+    logBuffer += chunk;
+  };
+
+  const flushLogs = async () => {
+    if (pendingFlush || !logBuffer) return;
+    const toWrite = logBuffer;
+    logBuffer = "";
+    try {
+      pendingFlush = db.query(
+        "UPDATE deployments SET build_logs = build_logs || $1, updated_at = NOW() WHERE id = $2",
+        [toWrite, deploymentId]
+      );
+      await pendingFlush;
+    } catch (error) {
+      logBuffer = toWrite + logBuffer;
+      throw error;
+    } finally {
+      pendingFlush = undefined;
+    }
+  };
+
+  const flushTimer = setInterval(() => { flushLogs().catch(() => {}); }, 1000);
+  // The heartbeat proves this build is alive and picks up cancellation from the API.
+  const heartbeat = setInterval(async () => {
+    try {
+      const { rows: [row] } = await db.query(
+        "UPDATE deployments SET updated_at = NOW() WHERE id = $1 RETURNING status", [deploymentId]);
+      if (row?.status === "cancelled") controller.abort(new Cancelled());
+    } catch { /* Postgres hiccup: try again on the next beat */ }
+  }, HEARTBEAT_MS);
+  const timeout = setTimeout(() => controller.abort(
+    new Error(`Build timed out after ${Math.round(BUILD_TIMEOUT_MS / 60_000)} minutes (RUNIX_BUILD_TIMEOUT_SEC)`)
+  ), BUILD_TIMEOUT_MS);
+
+  try {
+    const { rows: [project] } = await db.query(
+      `SELECT d.id, d.project_id, d.commit_sha, d.status,
+              p.slug, p.repo_url, p.branch, p.deployment_mode, p.container_port, p.health_check_path,
+              p.env_vars, p.memory_limit_mb, p.cpu_limit, p.pids_limit
+       FROM deployments d JOIN projects p ON d.project_id = p.id
+       WHERE d.id = $1`,
+      [deploymentId]
+    );
+    if (!project) {
+      console.warn(`Deployment ${deploymentId} not found in DB, skipping.`);
+      return;
+    }
+
+    // A burst of pushes only needs its newest commit built.
+    // Compared in SQL: a JS Date drops the microseconds of created_at.
+    const superseded = await db.query(
+      `UPDATE deployments d SET status = 'cancelled', finished_at = NOW(), updated_at = NOW(),
+              error_message = 'Superseded by a newer deployment'
+       WHERE d.id = $1 AND d.status = 'queued' AND EXISTS (
+         SELECT 1 FROM deployments newer WHERE newer.project_id = d.project_id AND newer.status = 'queued'
+           AND (newer.created_at, newer.id) > (d.created_at, d.id))`,
+      [deploymentId]);
+    if (superseded.rowCount) {
+      console.log(`Deployment ${deploymentId} superseded by a newer one`);
+      return;
+    }
+
+    const claim = await db.query(
+      `UPDATE deployments SET status = 'building', started_at = NOW(), updated_at = NOW()
+       WHERE id = $1 AND status = 'queued'`,
+      [deploymentId]
+    );
+    if (!claim.rowCount) return;
+    claimed = true;
+    current = controller;
+    console.log("Building deployment:", deploymentId);
+
+    appendLog(`Cloning ${project.repo_url} (${project.commit_sha?.slice(0, 7) ?? project.branch})...\n`);
+    const checkout = await cloneRepo(deploymentId, project.repo_url, project.branch, project.commit_sha, controller.signal);
+    buildDir = checkout.buildDir;
+    appendLog(`Checked out commit ${checkout.commitSha.slice(0, 7)}\n`);
+    await db.query("UPDATE deployments SET commit_sha = COALESCE(commit_sha, $2) WHERE id = $1", [deploymentId, checkout.commitSha]);
+
+    const envVars = project.env_vars ?? {};
+    const options = { envVars, onLog: appendLog, signal: controller.signal };
+    const deployed = project.deployment_mode === "static"
+      ? { type: "static" as const, ...await buildStaticSite(project.slug, deploymentId, buildDir, options) }
+      : {
+          type: "server" as const,
+          ...await buildAndRunContainer(project.slug, deploymentId, buildDir, {
+            ...options,
+            limits: project,
+            containerPort: project.container_port,
+            healthCheckPath: project.health_check_path,
+          }),
+        };
+
+    controller.signal.throwIfAborted();
+    await activateDeployment(redis, project.project_id, deploymentId, deployed.type === "static"
+      ? deployed
+      : { ...deployed, config: { port: project.container_port, env: envVars } });
+
+    const url = projectUrl(project.slug);
+    appendLog(`\n${deployed.type === "server" ? "LIVE AT" : "LIVE STATIC SITE AT"}: ${url}\n`);
+    await pruneProjectArtifacts(project.project_id, (message) => appendLog(message + "\n"))
+      .catch(error => console.error("Could not prune old artifacts:", error.message));
+  } catch (err: any) {
+    const reason = controller.signal.aborted ? controller.signal.reason : err;
+    if (reason instanceof Shutdown && claimed) {
+      // Hand the build to the next worker start instead of failing it.
+      appendLog("\n--- Worker restarting. This deployment will build again. ---\n");
+      await db.query(
+        "UPDATE deployments SET status = 'queued', started_at = NULL, updated_at = NOW() WHERE id = $1 AND status = 'building'",
+        [deploymentId]);
+      await enqueueDeployment(redis, deploymentId).catch(() => {});
+    } else if (reason instanceof Cancelled) {
+      appendLog("\n--- Deployment cancelled ---\n");
+      await db.query("UPDATE deployments SET finished_at = NOW() WHERE id = $1", [deploymentId]);
+    } else if (claimed) {
+      const message = reason?.message ?? "Unknown build error";
+      console.error(`Deployment ${deploymentId} failed:`, message);
+      appendLog(`\n--- Deployment failed: ${message} ---\n`);
+      await db.query(
+        `UPDATE deployments SET status = 'failed', error_message = $1, finished_at = NOW(), updated_at = NOW()
+         WHERE id = $2 AND status = 'building'`,
+        [message, deploymentId]
+      );
+    } else {
+      // Failed before claiming (for example Postgres is down): leave the message pending so
+      // recovery hands it out again instead of losing the deployment.
+      acknowledge = false;
+      throw err;
+    }
+  } finally {
+    current = null;
+    clearInterval(flushTimer);
+    clearInterval(heartbeat);
+    clearTimeout(timeout);
+    await pendingFlush?.catch(() => {});
+    await flushLogs().catch((error) => console.error(`Could not flush build logs for ${deploymentId}:`, error));
+    if (buildDir) await rm(buildDir, { recursive: true, force: true }).catch(() => {});
+    // Ack once handled (even failed) so it is not retried; failures are recorded in Postgres.
+    if (acknowledge) await redis.xAck(DEPLOY_STREAM, GROUP, messageId);
+  }
+}
+
+/** Repairs state left by a worker that crashed or lost power. Safe to run with several workers. */
+async function recover(redis: RedisClient) {
+  const stale = await db.query(
+    `UPDATE deployments SET status = 'failed', finished_at = NOW(), updated_at = NOW(),
+            error_message = 'The worker stopped during this build (crash or restart). Deploy again.'
+     WHERE status = 'building' AND updated_at < NOW() - INTERVAL '${STALE_BUILD}' RETURNING id`);
+  for (const { id } of stale.rows) console.warn(`Marked interrupted deployment ${id} as failed`);
+
+  // Deployments the API saved while Redis was unreachable.
+  const orphaned = await db.query(
+    `SELECT id FROM deployments WHERE status = 'queued' AND enqueued_at IS NULL
+       AND created_at < NOW() - INTERVAL '1 minute' ORDER BY created_at LIMIT 50`);
+  for (const { id } of orphaned.rows) {
+    await enqueueDeployment(redis, id);
+    await db.query("UPDATE deployments SET enqueued_at = NOW() WHERE id = $1", [id]);
+    console.warn(`Re-queued deployment ${id}`);
+  }
+
+  // Messages delivered to a worker that died before acknowledging them.
+  const claimed = await redis.xAutoClaim(DEPLOY_STREAM, GROUP, CONSUMER, RECLAIM_IDLE_MS, "0-0", { COUNT: 20 });
+  return claimed.messages.filter((message): message is NonNullable<typeof message> => Boolean(message));
+}
 
 async function startWorker() {
+  await migrate();
   const redis = createRedisClient();
   await redis.connect();
 
@@ -22,150 +221,49 @@ async function startWorker() {
   }
 
   await startIdleReaper();
-  console.log("Worker listening for deployments...");
+  startJanitor();
+  console.log(`Worker ${CONSUMER} listening for deployments...`);
 
-  while (true) {
-    const response = await redis.xReadGroup(
-      GROUP,
-      CONSUMER,
-      { key: DEPLOY_STREAM, id: ">" },
-      { COUNT: 1, BLOCK: 5000 }
-    );
-
-    if (!response) continue;
-
-    for (const stream of response) {
-      for (const message of stream.messages) {
-        const deploymentId = message.message.deploymentId;
-        console.log("Picked up deployment:", deploymentId);
-
-        let buildDir: string | null = null;
-        let logBuffer = "";
-        let pendingFlush: Promise<unknown> | undefined;
-
-        const appendLog = (chunk: string) => {
-          logBuffer += chunk;
-        };
-
-        const flushLogs = async () => {
-          if (pendingFlush || !logBuffer) return;
-
-          const toWrite = logBuffer;
-          logBuffer = "";
-
-          try {
-            pendingFlush = db.query(
-              `UPDATE deployments
-               SET build_logs = build_logs || $1, updated_at = NOW()
-               WHERE id = $2`,
-              [toWrite, deploymentId]
-            );
-            await pendingFlush;
-          } catch (error) {
-            logBuffer = toWrite + logBuffer;
-            throw error;
-          } finally {
-            pendingFlush = undefined;
-          }
-        };
-
-        const flushTimer = setInterval(() => {
-          flushLogs().catch(() => {});
-        }, 1000);
-
-        try {
-          const res = await db.query(
-            `SELECT
-               d.id,
-               d.project_id,
-               d.commit_sha,
-               p.slug,
-               p.repo_url,
-               p.branch,
-               p.deployment_mode,
-               p.container_port,
-               p.env_vars, p.memory_limit_mb, p.cpu_limit, p.pids_limit
-             FROM deployments d
-             JOIN projects p ON d.project_id = p.id
-             WHERE d.id = $1`,
-            [deploymentId]
-          );
-
-          const project = res.rows[0];
-          if (!project) {
-            console.warn(`Deployment ${deploymentId} not found in DB, skipping.`);
-            continue;
-          }
-
-          // 1. building
-          const claimed = await db.query(
-            `UPDATE deployments
-             SET status = 'building', updated_at = NOW()
-             WHERE id = $1 AND status = 'queued'`,
-            [deploymentId]
-          );
-
-          if (!claimed.rowCount) continue;
-
-          // 2. Clone & build
-          const cloneMessage = `Cloning ${project.repo_url} (${project.branch})...`;
-          console.log(cloneMessage);
-          appendLog(`${cloneMessage}\n`);
-          buildDir = await cloneRepo(deploymentId, project.repo_url, project.branch, project.commit_sha);
-
-          const options = { envVars: project.env_vars ?? {}, onLog: appendLog };
-          const deployed = project.deployment_mode === "static"
-            ? {
-                type: "static" as const,
-                ...await buildStaticSite(project.slug, deploymentId, buildDir, options),
-              }
-            : {
-                type: "server" as const,
-                ...await buildAndRunContainer(project.slug, deploymentId, buildDir, {
-                  ...options,
-                  limits: project,
-                  containerPort: project.container_port,
-                }),
-              };
-
-          const container = deployed.type === "server" ? deployed : null;
-          await activateDeployment(redis, project.project_id, deploymentId, deployed.type === "static"
-            ? deployed
-            : { ...deployed, config: { port: project.container_port, env: options.envVars } });
-
-          const liveMessage = container ? "LIVE AT" : "LIVE STATIC SITE AT";
-          const url = projectUrl(project.slug);
-          console.log(`${liveMessage}: ${url}`);
-          appendLog(`\n${liveMessage}: ${url}\n`);
-
-        } catch (err: any) {
-          console.error(`Deployment ${deploymentId} failed:`, err);
-          await db.query(
-            `UPDATE deployments
-             SET status = 'failed', error_message = $1, updated_at = NOW()
-             WHERE id = $2`,
-            [err?.message ?? "Unknown build error", deploymentId]
-          );
-        } finally {
-          clearInterval(flushTimer);
-          await pendingFlush?.catch(() => {});
-          await flushLogs().catch((error) => {
-            console.error(
-              `Could not flush build logs for deployment ${deploymentId}:`,
-              error
-            );
-          });
-
-          // 5. Clean up cloned repo from disk
-          if (buildDir) {
-            await rm(buildDir, { recursive: true, force: true }).catch(() => {});
-          }
-          // Always ack so failed jobs don't block the queue
-          await redis.xAck(DEPLOY_STREAM, GROUP, message.id);
-        }
+  let lastRecovery = 0;
+  while (!shuttingDown) {
+    try {
+      let messages: { id: string; message: Record<string, string> }[] = [];
+      if (Date.now() - lastRecovery > 60_000) {
+        lastRecovery = Date.now();
+        messages = await recover(redis);
       }
+      if (!messages.length) {
+        const response = await redis.xReadGroup(GROUP, CONSUMER, { key: DEPLOY_STREAM, id: ">" }, { COUNT: 1, BLOCK: 5000 });
+        messages = response?.flatMap(stream => stream.messages) ?? [];
+      }
+      for (const message of messages) {
+        if (shuttingDown) break;
+        await processMessage(redis, message.id, message.message.deploymentId);
+      }
+    } catch (error) {
+      if (shuttingDown) break;
+      // Redis or Postgres is down: wait instead of spinning, then carry on.
+      console.error("Worker loop error:", (error as Error).message);
+      await new Promise(resolve => setTimeout(resolve, 3000));
     }
   }
+
+  console.log("Worker stopped.");
+  await redis.quit().catch(() => {});
+  await db.end().catch(() => {});
+  process.exit(0);
 }
 
-startWorker().catch(console.error);
+for (const signal of ["SIGTERM", "SIGINT"] as const) {
+  process.on(signal, () => {
+    if (shuttingDown) process.exit(1);
+    console.log(`${signal} received: stopping after the current step...`);
+    shuttingDown = true;
+    current?.abort(new Shutdown());
+  });
+}
+
+startWorker().catch((error) => {
+  console.error("Worker failed to start:", error);
+  process.exit(1);
+});

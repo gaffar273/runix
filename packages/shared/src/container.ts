@@ -1,4 +1,5 @@
 import { createConnection } from "node:net";
+import http from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -24,17 +25,48 @@ export async function ensureAppNetwork() {
   if (network.stdout.trim() !== "bridge") throw new Error("runix-apps must be a Docker bridge network");
 }
 
-export async function runContainer(name: string, image: string, port: number, env: Record<string, string>, limits: ResourceLimits) {
+/**
+ * Turns app environment variables into `docker run`/`docker build` arguments without putting
+ * their values on the command line, where any local user could read them with `ps`.
+ * `-e NAME` makes Docker copy the value from the CLI's own environment. A name that already
+ * means something to this process (PATH, HOME, DOCKER_HOST, ...) is passed inline instead,
+ * so it cannot change how the Docker CLI itself runs.
+ */
+export function dockerEnv(vars: Record<string, string>, flag = "-e") {
+  const args: string[] = [];
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const [key, value] of Object.entries(vars)) {
+    if (!key || key.includes("=") || key.includes("\0")) throw new Error(`Invalid environment variable name: ${JSON.stringify(key)}`);
+    if (process.env[key] !== undefined || /^DOCKER_/i.test(key)) {
+      args.push(flag, `${key}=${value}`);
+    } else {
+      args.push(flag, key);
+      env[key] = value;
+    }
+  }
+  return { args, env };
+}
+
+export type RunOptions = { labels?: Record<string, string> };
+
+export async function runContainer(name: string, image: string, port: number, env: Record<string, string>,
+  limits: ResourceLimits, options: RunOptions = {}) {
   await ensureAppNetwork();
-  const flags = Object.entries(env).flatMap(([key, value]) => ["-e", `${key}=${value}`]);
+  // Most Node, Python and Ruby frameworks read PORT. A user-defined PORT still wins.
+  const passed = dockerEnv({ PORT: String(port), ...env });
+  const labels = Object.entries({ "runix.managed": "true", ...options.labels })
+    .flatMap(([key, value]) => ["--label", `${key}=${value}`]);
   try {
-    await docker("docker", ["run", "-d", "-p", `127.0.0.1::${port}`, "--restart", "unless-stopped",
+    await docker("docker", ["run", "-d", "-p", `127.0.0.1::${port}`, "--restart", "unless-stopped", "--init",
       `--memory=${limits.memory_limit_mb}m`, `--cpus=${limits.cpu_limit}`, `--pids-limit=${limits.pids_limit}`,
-      "--security-opt=no-new-privileges", "--network=runix-apps", ...flags, "--name", name, image]);
+      "--security-opt=no-new-privileges", "--network=runix-apps",
+      // Without rotation, json-file logs grow until the VM disk is full.
+      "--log-driver=json-file", "--log-opt", "max-size=10m", "--log-opt", "max-file=3",
+      ...labels, ...passed.args, "--name", name, image], { env: passed.env });
   } catch (error) {
-    // execFile errors can include secrets from the environment flags.
-    if (!flags.length) throw error;
-    throw new Error(`Docker could not start ${name}`);
+    // Only Docker's own message, never the argument list (it can hold inline values).
+    const stderr = String((error as { stderr?: string }).stderr ?? "").trim().split("\n").pop();
+    throw new Error(`Docker could not start ${name}${stderr ? `: ${stderr}` : ""}`);
   }
 }
 
@@ -45,11 +77,15 @@ export async function mappedPort(name: string, containerPort?: number) {
   return port;
 }
 
-export async function containerState(name: string): Promise<{ running: boolean; startedAt: string } | null> {
+export type ContainerState = { running: boolean; startedAt: string; exitCode: number; restarts: number; oomKilled: boolean };
+
+export async function containerState(name: string): Promise<ContainerState | null> {
   try {
-    const { stdout } = await docker("docker", ["container", "inspect", "-f", "{{.State.Running}} {{.State.StartedAt}}", name]);
-    const [running, startedAt] = stdout.trim().split(" ");
-    return { running: running === "true", startedAt };
+    const { stdout } = await docker("docker", ["container", "inspect", "-f",
+      "{{.State.Running}} {{.State.StartedAt}} {{.State.ExitCode}} {{.RestartCount}} {{.State.OOMKilled}}", name]);
+    const [running, startedAt, exitCode, restarts, oomKilled] = stdout.trim().split(" ");
+    return { running: running === "true", startedAt, exitCode: Number(exitCode), restarts: Number(restarts) || 0,
+      oomKilled: oomKilled === "true" };
   } catch (error) {
     if (/No such (container|object)/i.test((error as { stderr?: string }).stderr ?? "")) return null;
     throw error;
@@ -57,32 +93,96 @@ export async function containerState(name: string): Promise<{ running: boolean; 
 }
 
 export async function changeContainerState(action: "start" | "stop", name: string) {
-  await docker("docker", [action, name]);
+  await docker("docker", action === "stop" ? ["stop", "--time", "10", name] : ["start", name]);
 }
 
-export async function waitForPort(port: number) {
-  const deadline = Date.now() + 15_000;
-  while (Date.now() < deadline) {
-    const ready = await new Promise<boolean>((resolve) => {
-      const socket = createConnection({ host: "127.0.0.1", port });
-      let settled: NodeJS.Timeout;
-      const finish = (ok: boolean) => {
-        clearTimeout(settled);
-        socket.destroy();
-        resolve(ok);
-      };
-      // Docker's port forwarder can accept TCP and immediately reset it while the app boots.
-      socket.once("connect", () => { settled = setTimeout(() => finish(true), 50); });
-      socket.once("end", () => finish(false));
-      socket.once("error", () => finish(false));
-      socket.setTimeout(Math.max(1, Math.min(500, deadline - Date.now())), () => finish(false));
+/** The last lines a container printed, for explaining why it would not start. */
+export async function containerLogs(name: string, tail = 40) {
+  try {
+    const { stdout, stderr } = await docker("docker", ["logs", "--tail", String(tail), name], { maxBuffer: 4 * 1024 * 1024 });
+    return (stdout + stderr).trim();
+  } catch {
+    return "";
+  }
+}
+
+function tcpProbe(port: number, timeoutMs: number) {
+  return new Promise<boolean>((resolve) => {
+    const socket = createConnection({ host: "127.0.0.1", port });
+    let settled: NodeJS.Timeout;
+    const finish = (ok: boolean) => {
+      clearTimeout(settled);
+      socket.destroy();
+      resolve(ok);
+    };
+    // Docker's port forwarder can accept TCP and immediately reset it while the app boots.
+    socket.once("connect", () => { settled = setTimeout(() => finish(true), 50); });
+    socket.once("end", () => finish(false));
+    socket.once("error", () => finish(false));
+    socket.setTimeout(Math.max(1, Math.min(500, timeoutMs)), () => finish(false));
+  });
+}
+
+function httpProbe(port: number, path: string) {
+  return new Promise<string | true>((resolve) => {
+    const req = http.get({ host: "127.0.0.1", port, path, timeout: 2000, headers: { "User-Agent": "runix-healthcheck" } }, (res) => {
+      res.resume();
+      const status = res.statusCode ?? 0;
+      resolve(status >= 200 && status < 400 ? true : `${path} answered HTTP ${status}`);
     });
-    if (ready) return;
+    req.once("timeout", () => req.destroy(new Error("timed out")));
+    req.once("error", (error) => resolve(`${path}: ${error.message}`));
+  });
+}
+
+export async function waitForPort(port: number, timeoutMs = 15_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await tcpProbe(port, deadline - Date.now())) return;
     await delay(Math.max(0, Math.min(100, deadline - Date.now())));
   }
-  throw new Error(`Container did not accept connections on port ${port} within 15s`);
+  throw new Error(`Container did not accept connections on port ${port} within ${Math.round(timeoutMs / 1000)}s`);
+}
+
+/**
+ * Waits until a freshly started container serves traffic: it accepts TCP, or answers the
+ * health check path with 2xx/3xx when one is set. Fails fast if the container exits or
+ * restarts, so a crashing build never receives traffic.
+ */
+export async function waitForReady(name: string, port: number,
+  options: { healthCheckPath?: string | null; timeoutMs?: number; signal?: AbortSignal } = {}) {
+  const { healthCheckPath, timeoutMs = 60_000, signal } = options;
+  const deadline = Date.now() + timeoutMs;
+  let lastProblem = "";
+  while (Date.now() < deadline) {
+    signal?.throwIfAborted();
+    const state = await containerState(name);
+    if (!state) throw new Error(`Container ${name} disappeared while starting`);
+    if (state.oomKilled) throw new Error("The app ran out of memory while starting. Raise the memory limit.");
+    if (state.restarts > 0) {
+      // After a restart Docker reports the new attempt's exit code, so do not quote one.
+      throw new Error(`The app crashed while starting (Docker restarted it ${state.restarts} time${state.restarts === 1 ? "" : "s"}). See its output below.`);
+    }
+    if (!state.running) throw new Error(`The app exited while starting (exit code ${state.exitCode}). See its output below.`);
+    const result = healthCheckPath ? await httpProbe(port, healthCheckPath) : await tcpProbe(port, 1000);
+    if (result === true) return;
+    lastProblem = typeof result === "string" ? result : `nothing is listening on the container port yet`;
+    await delay(500);
+  }
+  throw new Error(`The app did not become ready within ${Math.round(timeoutMs / 1000)}s (${lastProblem}). ` +
+    "Check that it listens on 0.0.0.0 and on the configured container port.");
 }
 
 export async function removeContainer(name: string) {
   await docker("docker", ["rm", "-f", name]);
+}
+
+/** Lets in-flight requests finish (SIGTERM, then SIGKILL after the grace period) before removal. */
+export async function retireContainer(name: string, graceSec = 10) {
+  await docker("docker", ["stop", "--time", String(graceSec), name]).catch(() => {});
+  await removeContainer(name);
+}
+
+export async function removeImage(tag: string) {
+  await docker("docker", ["image", "rm", tag]).catch(() => {});
 }

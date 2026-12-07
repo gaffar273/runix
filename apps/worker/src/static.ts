@@ -1,6 +1,13 @@
 import path from "node:path";
-import { cp, lstat, mkdir, readFile, rm } from "node:fs/promises";
-import { runCommandStream } from "./docker.js";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { cp, lstat, mkdir, rm } from "node:fs/promises";
+import { removeImage } from "@runix/shared/container";
+import { buildImage } from "./docker.js";
+import { readPackageJson } from "./dockerfile.js";
+
+const docker = promisify(execFile);
+const OUTPUT_DIRS = ["dist", "build", "out", "public"];
 
 async function statIfExists(filePath: string) {
   try {
@@ -11,6 +18,44 @@ async function statIfExists(filePath: string) {
   }
 }
 
+async function findSiteRoot(dir: string, candidates: string[]) {
+  for (const candidate of candidates) {
+    const candidatePath = path.resolve(dir, candidate);
+    if (!(await statIfExists(candidatePath))?.isDirectory()) continue;
+    if ((await statIfExists(path.join(candidatePath, "index.html")))?.isFile()) return candidatePath;
+  }
+  return undefined;
+}
+
+/**
+ * Runs the build inside an image (not a bind mount), so the build runs unprivileged, reuses
+ * Docker's dependency cache, and never leaves root-owned files the worker cannot delete.
+ * The build output is then copied out of a stopped container.
+ */
+async function buildInImage(slug: string, deploymentId: string, buildDir: string, envVars: Record<string, string>,
+  onLog?: (chunk: string) => void, signal?: AbortSignal) {
+  const imageTag = `runix-static-${slug}:${deploymentId}`;
+  const container = `runix-static-${slug}-${deploymentId}`;
+  const outputDir = path.join(buildDir, ".runix-output");
+  try {
+    await buildImage(buildDir, imageTag, {
+      mode: "static", envVars, onLog, signal,
+      labels: { "runix.managed": "true", "runix.project": slug, "runix.deployment": deploymentId },
+    });
+    await docker("docker", ["create", "--name", container, imageTag]);
+    await mkdir(outputDir);
+    for (const dir of OUTPUT_DIRS) {
+      // A missing directory is the common case, not an error.
+      const copied = await docker("docker", ["cp", `${container}:/app/${dir}`, path.join(outputDir, dir)]).then(() => true, () => false);
+      if (copied) onLog?.(`Copied build output /app/${dir}\n`);
+    }
+    return outputDir;
+  } finally {
+    await docker("docker", ["rm", "-f", container]).catch(() => {});
+    await removeImage(imageTag);
+  }
+}
+
 export async function buildStaticSite(
   slug: string,
   deploymentId: string,
@@ -18,6 +63,7 @@ export async function buildStaticSite(
   options?: {
     envVars?: Record<string, string>;
     onLog?: (chunk: string) => void;
+    signal?: AbortSignal;
   }
 ) {
   const shortId = deploymentId.slice(0, 8);
@@ -25,44 +71,28 @@ export async function buildStaticSite(
     throw new Error("Invalid slug or deployment ID for a static site");
   }
 
-  const { envVars = {}, onLog } = options ?? {};
+  const { envVars = {}, onLog, signal } = options ?? {};
   const absBuildDir = path.resolve(buildDir);
-  const pkgPath = path.join(absBuildDir, "package.json");
-  const pkg = (await statIfExists(pkgPath))?.isFile()
-    ? JSON.parse(await readFile(pkgPath, "utf8"))
-    : null;
-
-  if (pkg?.scripts?.build) {
-    onLog?.("\n--- Running static build in temporary Node container ---\n");
-    const envFlags = Object.entries(envVars).flatMap(([key, value]) => ["-e", `${key}=${value}`]);
-    await runCommandStream("docker", [
-      "run", "--rm", "--memory=512m", "--cpus=1",
-      "-v", `${absBuildDir}:/app`,
-      "-w", "/app",
-      ...envFlags,
-      "node:20-alpine", "sh", "-c", "npm install && npm run build",
-    ], onLog).catch((error) => {
-      // Spawn errors can contain the full argument list, including environment values.
-      throw new Error(`Static build failed: ${error.code ?? error.message}`);
-    });
-  } else {
-    onLog?.("\n--- No build script found, publishing static files directly ---\n");
-  }
+  const pkg = await readPackageJson(absBuildDir);
 
   let sourceDir: string | undefined;
-  for (const candidate of ["dist", "build", "out", "public", "."]) {
-    const candidatePath = path.resolve(absBuildDir, candidate);
-    if (!(await statIfExists(candidatePath))?.isDirectory()) continue;
-    if ((await statIfExists(path.join(candidatePath, "index.html")))?.isFile()) {
-      sourceDir = candidatePath;
-      break;
-    }
+  if (pkg?.scripts?.build) {
+    onLog?.("\n--- Building static site ---\n");
+    const outputDir = await buildInImage(slug, deploymentId, absBuildDir, envVars, onLog, signal);
+    sourceDir = await findSiteRoot(outputDir, OUTPUT_DIRS);
+  } else {
+    onLog?.("\n--- No build script found, publishing static files directly ---\n");
+    sourceDir = await findSiteRoot(absBuildDir, [...OUTPUT_DIRS, "."]);
   }
-  if (!sourceDir) throw new Error("Static build output must contain an index.html file");
+  if (!sourceDir) {
+    throw new Error(`Static build output must contain an index.html file in one of: ${OUTPUT_DIRS.join(", ")}` +
+      (pkg?.scripts?.build ? "" : ", or the repository root"));
+  }
 
   const projectDir = path.resolve("data", "static", slug);
   const staticDir = path.join(projectDir, shortId);
   await mkdir(projectDir, { recursive: true });
+  await rm(staticDir, { recursive: true, force: true });
   await mkdir(staticDir);
   try {
     await cp(sourceDir, staticDir, {

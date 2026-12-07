@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { createRedisClient } from "@runix/queue";
-import { mappedPort, removeContainer, runContainer, waitForPort } from "@runix/shared/container";
+import { mappedPort, removeContainer, retireContainer, runContainer, waitForReady } from "@runix/shared/container";
 import { db } from "./client.js";
 
 type RuntimeConfig = { port: number; env: Record<string, string> };
@@ -12,8 +12,9 @@ export class DeploymentError extends Error {
   constructor(readonly statusCode: number, message: string) { super(message); }
 }
 
-async function cleanup(name: string) {
-  await removeContainer(name).catch(error => console.warn("Container cleanup failed:", name, error.message));
+async function cleanup(name: string, graceful = false) {
+  await (graceful ? retireContainer(name) : removeContainer(name))
+    .catch(error => console.warn("Container cleanup failed:", name, error.message));
 }
 
 // A build supplies its new artifact. A rollback restores the saved artifact under the same project lock.
@@ -26,13 +27,17 @@ export async function activateDeployment(redis: ReturnType<typeof createRedisCli
   try {
     await client.query("BEGIN");
     const { rows: [project] } = await client.query(
-      "SELECT slug, active_deployment_id, deployment_mode, env_vars, container_port, memory_limit_mb, cpu_limit, pids_limit FROM projects WHERE id = $1 FOR UPDATE",
+      "SELECT slug, active_deployment_id, deployment_mode, env_vars, container_port, health_check_path, memory_limit_mb, cpu_limit, pids_limit FROM projects WHERE id = $1 FOR UPDATE",
       [projectId]);
     if (!project) throw new DeploymentError(404, "Project not found");
     const { rows: [target] } = await client.query(
-      "SELECT status, static_dir, image_tag FROM deployments WHERE id = $1 AND project_id = $2",
+      // Locks the row, so a concurrent cancel waits for this activation to finish.
+      "SELECT status, static_dir, image_tag FROM deployments WHERE id = $1 AND project_id = $2 FOR UPDATE",
       [deploymentId, projectId]);
     if (!target) throw new DeploymentError(404, "Deployment not found in project");
+    if (artifact && target.status !== "building") {
+      throw new DeploymentError(409, target.status === "cancelled" ? "Deployment was cancelled" : `Deployment is ${target.status}`);
+    }
 
     if (!artifact) {
       const staticSite = project.deployment_mode === "static";
@@ -48,9 +53,11 @@ export async function activateDeployment(redis: ReturnType<typeof createRedisCli
       } else {
         candidate = `runix-${project.slug}-${randomUUID()}`;
         const config = { port: project.container_port, env: project.env_vars ?? {} };
-        await runContainer(candidate, target.image_tag, config.port, config.env, project);
+        await runContainer(candidate, target.image_tag, config.port, config.env, project,
+          { labels: { "runix.project": project.slug, "runix.deployment": deploymentId } });
         const port = await mappedPort(candidate, config.port);
-        await waitForPort(port);
+        await waitForReady(candidate, port, { healthCheckPath: project.health_check_path,
+          timeoutMs: (Number(process.env.RUNIX_READY_TIMEOUT_SEC) || 60) * 1000 });
         artifact = { imageTag: target.image_tag, containerName: candidate, port, config };
       }
     }
@@ -64,7 +71,8 @@ export async function activateDeployment(redis: ReturnType<typeof createRedisCli
     const staticDir = "staticDir" in artifact ? artifact.staticDir : null;
     await client.query(
       `UPDATE deployments SET status = 'live', static_dir = $2, container_name = $3, port = $4,
-         image_tag = $5, runtime_config = $6, updated_at = NOW() WHERE id = $1`,
+         image_tag = $5, runtime_config = $6, finished_at = COALESCE(finished_at, NOW()), updated_at = NOW()
+       WHERE id = $1`,
       [deploymentId, staticDir, container?.containerName, container?.port, container?.imageTag,
         project.deployment_mode === "serverless" ? container?.config : null]);
     await client.query("UPDATE projects SET active_deployment_id = $2 WHERE id = $1", [projectId, deploymentId]);
@@ -85,5 +93,6 @@ export async function activateDeployment(redis: ReturnType<typeof createRedisCli
   } finally {
     client.release();
   }
-  if (previous) await cleanup(previous);
+  // Traffic already goes to the new version; let the old one finish in-flight requests.
+  if (previous) await cleanup(previous, true);
 }

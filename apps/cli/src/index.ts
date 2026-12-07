@@ -71,7 +71,7 @@ async function deploy(config: Config, project: Project) {
     offset = output.length;
     if (build.status !== status) console.error(build.status);
     status = build.status;
-    if (status === "failed") throw new Error(build.error_message || "Deployment failed");
+    if (status === "failed" || status === "cancelled") throw new Error(build.error_message || `Deployment ${status}`);
     if (status === "live" || status === "sleeping") return;
     await delay(1000);
   }

@@ -62,6 +62,7 @@ function Config({ project, variables }) {
       if (!current) return;
       setConfig({
         port: data.container_port,
+        healthCheckPath: data.health_check_path ?? "",
         memoryLimitMb: data.memory_limit_mb, cpuLimit: data.cpu_limit, pidsLimit: data.pids_limit,
         timeout: data.idle_timeout_sec,
         vars: Object.entries(data.env_vars).map(([key, value]) => ({ id: crypto.randomUUID(), key, value }))
@@ -69,6 +70,16 @@ function Config({ project, variables }) {
     }).catch(err => { if (current) setError(err.message); });
     return () => { current = false; };
   }, [project.id]);
+
+  async function deleteProject() {
+    if (prompt(`Type "${project.slug}" to delete this project and everything it runs.`) !== project.slug) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api("/projects/" + project.id, "DELETE");
+      location.hash = "overview";
+    } catch (err) { setError(err.message); setBusy(false); }
+  }
 
   function changeVariable(id, changes) {
     setConfig({ ...config, vars: config.vars.map(variable => variable.id === id ? { ...variable, ...changes } : variable) });
@@ -84,6 +95,7 @@ function Config({ project, variables }) {
       if (variables && Object.keys(envVars).length !== config.vars.length) throw new Error("Use a different name for each variable.");
       const changes = variables ? { envVars } : {
         containerPort: Number(config.port), memoryLimitMb: Number(config.memoryLimitMb),
+        healthCheckPath: config.healthCheckPath.trim(),
         cpuLimit: Number(config.cpuLimit), pidsLimit: Number(config.pidsLimit),
       };
       if (!variables && project.deployment_mode === "serverless") changes.idleTimeoutSec = Number(config.timeout);
@@ -118,10 +130,19 @@ function Config({ project, variables }) {
       {config && project.deployment_mode !== "static" && <ResourceLimitFields config={config} disabled={busy}
         onChange={(name, value) => setConfig({ ...config, [name]: value })} />}
       {config && project.deployment_mode !== "static" && <label>Container port<input className="port" type="number" min="1" max="65535" required value={config.port} onChange={event => setConfig({ ...config, port: event.target.value })} /></label>}
+      {config && project.deployment_mode !== "static" && <label>Health check path
+        <input placeholder="/health (optional)" pattern="/\S*" value={config.healthCheckPath} onChange={event => setConfig({ ...config, healthCheckPath: event.target.value })} />
+        <small className="empty">A new version only receives traffic once this path answers 2xx/3xx. Leave empty to wait until the port accepts connections.</small>
+      </label>}
     </>}
     {!config && !error && (variables || project.deployment_mode !== "static") && <p>Loading configuration…</p>}
     {error && <p role="alert">{error}</p>}
     {message && <span role="status">{message}</span>}
+    {!variables && <div className="dangerZone">
+      <h3>Delete project</h3>
+      <p className="empty">Stops the app, deletes its images, static files and deployment history. This cannot be undone.</p>
+      <button type="button" className="danger" disabled={busy} onClick={deleteProject}>Delete {project.name}</button>
+    </div>}
   </form>;
 }
 
@@ -348,6 +369,15 @@ function RuntimeLogs({ deploymentId, available }) {
 // Adapted from Coolify's application/deployment/show.blade.php.
 function BuildLogs({ deploymentId, logs }) {
   const [message, setMessage] = useState("");
+  const [cancelling, setCancelling] = useState(false);
+  async function cancel() {
+    setCancelling(true);
+    try {
+      await api("/deployments/" + deploymentId + "/cancel", "POST");
+      setMessage("Cancelling…");
+    } catch (err) { setMessage(err.message); }
+    finally { setCancelling(false); }
+  }
   const [search, setSearch] = useState("");
   const [follow, setFollow] = useState(true);
   const output = useRef(null);
@@ -379,6 +409,8 @@ function BuildLogs({ deploymentId, logs }) {
     <div className="consoleHeader">
       <h2>Build logs {deploymentId && <code>{deploymentId.slice(0, 8)}</code>}</h2>
       {logs?.status && <DeploymentStatus status={logs.status} />}
+      {["queued", "building"].includes(logs?.status) &&
+        <button className="quiet" disabled={cancelling} onClick={cancel}>Cancel deployment</button>}
     </div>
     <div className="logToolbar">
       <input type="search" aria-label="Find in build logs" placeholder="Find in logs…" value={search} onChange={event => setSearch(event.target.value)} />
@@ -395,7 +427,7 @@ function BuildLogs({ deploymentId, logs }) {
 
 // Adapted from Coolify's status-badge.blade.php. See LICENSE.coolify.
 function DeploymentStatus({ status }) {
-  const labels = { live: "Live", sleeping: "Sleeping", failed: "Failed", building: "Building", queued: "Queued", inactive: "No live app" };
+  const labels = { live: "Live", sleeping: "Sleeping", failed: "Failed", building: "Building", queued: "Queued", cancelled: "Cancelled", inactive: "No live app" };
   return <span className={"deploymentStatus " + status}><i aria-hidden="true" />{labels[status]}</span>;
 }
 

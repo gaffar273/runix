@@ -1,0 +1,97 @@
+import path from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { readdir, rm, stat } from "node:fs/promises";
+import { db } from "@runix/db";
+import { removeContainer, removeImage } from "@runix/shared/container";
+
+const docker = promisify(execFile);
+
+/** How many inactive successful deployments per project stay available for rollback. */
+const KEEP = Math.max(1, Number(process.env.RUNIX_KEEP_DEPLOYMENTS) || 5);
+const STATIC_ROOT = path.resolve("data", "static");
+const BUILDS_ROOT = path.resolve("tmp", "builds");
+
+function inside(root: string, target: string) {
+  const relative = path.relative(root, path.resolve(target));
+  return Boolean(relative) && !relative.startsWith("..") && !path.isAbsolute(relative);
+}
+
+/**
+ * Deletes the images and static folders of a project's older deployments. Their history and
+ * logs stay; they just stop offering rollback.
+ */
+export async function pruneProjectArtifacts(projectId: string, log: (message: string) => void = console.log) {
+  const { rows } = await db.query(
+    `SELECT d.id, d.image_tag, d.static_dir, d.container_name
+     FROM deployments d JOIN projects p ON p.id = d.project_id
+     WHERE d.project_id = $1 AND d.id IS DISTINCT FROM p.active_deployment_id
+       AND (d.image_tag IS NOT NULL OR d.static_dir IS NOT NULL)
+     ORDER BY d.created_at DESC OFFSET $2`, [projectId, KEEP]);
+  for (const row of rows) {
+    if (row.container_name) await removeContainer(row.container_name).catch(() => {});
+    if (row.image_tag) await removeImage(row.image_tag);
+    if (row.static_dir && inside(STATIC_ROOT, row.static_dir)) {
+      await rm(row.static_dir, { recursive: true, force: true }).catch(() => {});
+    }
+    await db.query("UPDATE deployments SET image_tag = NULL, static_dir = NULL, container_name = NULL WHERE id = $1", [row.id]);
+  }
+  if (rows.length) log(`Pruned ${rows.length} old deployment artifact(s), keeping the last ${KEEP} for rollback`);
+}
+
+/** Containers Runix started that no deployment references any more (for example after a crash). */
+async function removeOrphanContainers() {
+  const { stdout } = await docker("docker", ["ps", "-a", "--filter", "label=runix.managed=true", "--format", "{{.Names}}"]);
+  const names = stdout.split("\n").map(name => name.trim()).filter(Boolean);
+  if (!names.length) return;
+  const { rows } = await db.query("SELECT container_name FROM deployments WHERE container_name = ANY($1)", [names]);
+  const referenced = new Set(rows.map(row => row.container_name));
+  for (const name of names) {
+    if (referenced.has(name)) continue;
+    // A container that is still being started or rolled back is not referenced yet: give it time.
+    const { stdout: created } = await docker("docker", ["inspect", "-f", "{{.Created}}", name]).catch(() => ({ stdout: "" }));
+    const age = Date.now() - Date.parse(created.trim());
+    if (!(age > 30 * 60_000)) continue;
+    console.log(`Removing orphaned container ${name}`);
+    await removeContainer(name).catch(() => {});
+  }
+}
+
+async function removeStaleCheckouts() {
+  const entries = await readdir(BUILDS_ROOT).catch(() => [] as string[]);
+  for (const entry of entries) {
+    const dir = path.join(BUILDS_ROOT, entry);
+    const info = await stat(dir).catch(() => null);
+    if (info && Date.now() - info.mtimeMs > 24 * 3600_000) await rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+async function sweep() {
+  const projects = await db.query("SELECT id FROM projects");
+  for (const { id } of projects.rows) await pruneProjectArtifacts(id).catch(error => console.error("Prune failed:", error.message));
+  await removeOrphanContainers().catch(error => console.error("Orphan cleanup failed:", error.message));
+  await removeStaleCheckouts();
+  // Dangling layers from rebuilt tags, and build cache nobody used for three days.
+  await docker("docker", ["image", "prune", "-f"]).catch(() => {});
+  await docker("docker", ["builder", "prune", "-f", "--filter", "until=72h"]).catch(() => {});
+}
+
+export function startJanitor() {
+  const configured = process.env.RUNIX_JANITOR_INTERVAL_HOURS;
+  const hours = configured === undefined || configured === "" ? 6 : Number(configured);
+  if (!(hours > 0)) {
+    console.log("Janitor disabled (RUNIX_JANITOR_INTERVAL_HOURS=0)");
+    return;
+  }
+  let running = false;
+  const run = async () => {
+    if (running) return;
+    running = true;
+    try { await sweep(); }
+    catch (error) { console.error("Janitor failed:", (error as Error).message); }
+    finally { running = false; }
+  };
+  // First pass shortly after startup, then on a fixed interval.
+  setTimeout(run, 60_000).unref();
+  setInterval(run, hours * 3600_000).unref();
+}

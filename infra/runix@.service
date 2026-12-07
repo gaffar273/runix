@@ -11,6 +11,13 @@ EnvironmentFile=/srv/runix/.env
 ExecStart=/srv/runix/node_modules/.bin/tsx apps/%i/src/index.ts
 Restart=always
 RestartSec=5
+# The worker hands an interrupted build back to the queue; give it time to do so.
+KillSignal=SIGTERM
+TimeoutStopSec=120
+LimitNOFILE=65536
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
 
 [Install]
 WantedBy=multi-user.target

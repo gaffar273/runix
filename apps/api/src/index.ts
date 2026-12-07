@@ -1,10 +1,13 @@
 import { registerMetrics } from "./metrics.js";
 import { registerRuntimeLogs } from "./runtime-logs.js";
 import { registerAuth } from "./auth.js";
-import fastify from "fastify";
+import fastify, { type FastifyError } from "fastify";
+import path from "node:path";
+import { rm } from "node:fs/promises";
+import { removeContainer, removeImage } from "@runix/shared/container";
 import { projectUrl, projectSlug } from "@runix/shared/domain";
 import { registerGithub } from "./github.js";
-import { activateDeployment, db } from "@runix/db";
+import { activateDeployment, db, DeploymentError, migrate } from "@runix/db";
 import { createRedisClient, enqueueDeployment } from "@runix/queue";
 
 const resourceSchema = {
@@ -13,9 +16,9 @@ const resourceSchema = {
   pidsLimit: { type: "integer", minimum: 32, maximum: 1024 },
 };
 const idleTimeoutSchema = { type: "integer", minimum: 1, maximum: 2147483647 };
+const uuidParams = { type: "object", properties: { id: { type: "string", format: "uuid" } } };
 
 const redis = createRedisClient();
-redis.connect();
 
 // EventSource credentials travel in the query string. Only log the path.
 const app = fastify({ logger: { serializers: {
@@ -26,13 +29,30 @@ registerGithub(app, redis);
 registerRuntimeLogs(app);
 registerMetrics(app, redis);
 
+app.setErrorHandler((error: FastifyError, req, reply) => {
+  if (error instanceof DeploymentError) return reply.code(error.statusCode).send({ error: error.message });
+  // Postgres: invalid input / foreign key / check constraint are the caller's mistake.
+  const code = (error as { code?: string }).code;
+  if (code === "22P02" || code === "23503" || code === "23514") return reply.code(400).send({ error: error.message });
+  if ((error as { validation?: unknown }).validation) return reply.code(400).send({ error: error.message });
+  req.log.error(error);
+  return reply.code(error.statusCode && error.statusCode < 500 ? error.statusCode : 500)
+    .send({ error: error.statusCode && error.statusCode < 500 ? error.message : "Internal server error" });
+});
+
 app.post<{ Params: { id: string }; Body: { deploymentId: string } }>("/projects/:id/rollback", {
   schema: {
     params: { type: "object", properties: { id: { type: "string", format: "uuid" } } },
     body: { type: "object", required: ["deploymentId"], properties: { deploymentId: { type: "string", format: "uuid" } } }
   }
 }, async (req) => {
-  await activateDeployment(redis, req.params.id, req.body.deploymentId);
+  try {
+    await activateDeployment(redis, req.params.id, req.body.deploymentId);
+  } catch (error) {
+    if (error instanceof DeploymentError) throw error;
+    // Usually the old version would not start again; the reason helps more than a bare 500.
+    throw new DeploymentError(502, `Rollback failed, the current version keeps serving: ${(error as Error).message}`);
+  }
   return { active_deployment_id: req.body.deploymentId };
 });
 
@@ -61,15 +81,15 @@ app.get("/deployments", async () => {
   return result.rows;
 });
 
-app.get<{ Params: { id: string } }>("/projects/:id/config", async (req, reply) => {
-  const result = await db.query("SELECT env_vars, container_port, idle_timeout_sec, memory_limit_mb, cpu_limit, pids_limit FROM projects WHERE id = $1", [req.params.id]);
+app.get<{ Params: { id: string } }>("/projects/:id/config", { schema: { params: uuidParams } }, async (req, reply) => {
+  const result = await db.query("SELECT env_vars, container_port, health_check_path, idle_timeout_sec, memory_limit_mb, cpu_limit, pids_limit FROM projects WHERE id = $1", [req.params.id]);
   reply.header("Cache-Control", "no-store");
   return result.rows[0] ?? reply.code(404).send({ error: "Project not found" });
 });
 
 app.get<{ Params: { id: string } }>("/projects/:id/deployments", async (req) => {
   const result = await db.query(
-    `SELECT d.id, d.status, d.commit_sha, d.created_at,
+    `SELECT d.id, d.status, d.commit_sha, d.created_at, d.started_at, d.finished_at, d.error_message,
             d.id = p.active_deployment_id AS active,
             d.id IS DISTINCT FROM p.active_deployment_id AND d.status IN ('live', 'sleeping') AND
               CASE WHEN p.deployment_mode = 'static' THEN d.static_dir IS NOT NULL ELSE d.image_tag IS NOT NULL END AS can_rollback
@@ -79,9 +99,12 @@ app.get<{ Params: { id: string } }>("/projects/:id/deployments", async (req) => 
   return result.rows;
 });
 
-app.get ('/health',async (req,res)=>{
-   return res.status(200).send("Ok")
-})
+// Used by systemd, uptime monitors and load balancers: healthy only when its dependencies are.
+app.get("/health", async (_req, reply) => {
+  const checks = await Promise.allSettled([db.query("SELECT 1"), redis.ping()]);
+  const [postgres, cache] = checks.map(check => check.status === "fulfilled" ? "ok" : "down");
+  return reply.code(postgres === "ok" && cache === "ok" ? 200 : 503).send({ postgres, redis: cache });
+});
 
 app.post("/projects", { schema: { body: {
   type: "object", required: ["name", "slug", "repoUrl"],
@@ -110,7 +133,8 @@ app.post("/projects", { schema: { body: {
 
 app.patch<{
   Params: { id: string };
-  Body: { memoryLimitMb?: number; cpuLimit?: number; pidsLimit?: number; idleTimeoutSec?: number; containerPort?: number; envVars?: Record<string, string> };
+  Body: { memoryLimitMb?: number; cpuLimit?: number; pidsLimit?: number; idleTimeoutSec?: number; containerPort?: number;
+    envVars?: Record<string, string>; healthCheckPath?: string | null };
 }>("/projects/:id/config", {
   schema: {
     body: {
@@ -119,9 +143,12 @@ app.patch<{
         ...resourceSchema,
         idleTimeoutSec: idleTimeoutSchema,
         containerPort: { type: "integer", minimum: 1, maximum: 65535, nullable: true },
+        // Empty string clears the health check (readiness then means "accepts TCP").
+        healthCheckPath: { type: "string", pattern: "^(/\\S*)?$", maxLength: 512, nullable: true },
         envVars: {
           type: "object",
           nullable: true,
+          propertyNames: { pattern: "^[^=\\u0000]+$", maxLength: 256 },
           additionalProperties: { type: "string" },
         },
       },
@@ -129,7 +156,7 @@ app.patch<{
   },
 }, async (req, reply) => {
   const { id } = req.params;
-  const { containerPort, envVars, idleTimeoutSec, memoryLimitMb, cpuLimit, pidsLimit } = req.body;
+  const { containerPort, envVars, idleTimeoutSec, memoryLimitMb, cpuLimit, pidsLimit, healthCheckPath } = req.body;
 
   const res = await db.query(
     `UPDATE projects
@@ -138,10 +165,12 @@ app.patch<{
        env_vars = COALESCE($2::jsonb, env_vars),
        idle_timeout_sec = COALESCE($4, idle_timeout_sec),
        memory_limit_mb = COALESCE($5, memory_limit_mb), cpu_limit = COALESCE($6, cpu_limit),
-       pids_limit = COALESCE($7, pids_limit)
+       pids_limit = COALESCE($7, pids_limit),
+       health_check_path = CASE WHEN $8::text IS NULL THEN health_check_path ELSE NULLIF($8, '') END
      WHERE id = $3
-     RETURNING id, slug, container_port, env_vars, idle_timeout_sec, memory_limit_mb, cpu_limit, pids_limit`,
-    [containerPort ?? null, envVars ? JSON.stringify(envVars) : null, id, idleTimeoutSec ?? null, memoryLimitMb, cpuLimit, pidsLimit]
+     RETURNING id, slug, container_port, health_check_path, env_vars, idle_timeout_sec, memory_limit_mb, cpu_limit, pids_limit`,
+    [containerPort ?? null, envVars ? JSON.stringify(envVars) : null, id, idleTimeoutSec ?? null, memoryLimitMb, cpuLimit, pidsLimit,
+      healthCheckPath ?? null]
   );
 
   if (!res.rows[0]) {
@@ -150,24 +179,78 @@ app.patch<{
   return res.rows[0];
 });
 
-app.post("/deployments", async (req, res) => {
-  const { projectId } = req.body as any;
-
+app.post<{ Body: { projectId: string } }>("/deployments", { schema: { body: {
+  type: "object", required: ["projectId"], properties: { projectId: { type: "string", format: "uuid" } }
+} } }, async (req, res) => {
   const result = await db.query(
-    "INSERT INTO deployments (project_id) VALUES ($1) RETURNING *",
-    [projectId]
+    `INSERT INTO deployments (project_id) SELECT id FROM projects WHERE id = $1
+     RETURNING id, project_id, status, created_at`,
+    [req.body.projectId]
   );
-
   const deployment = result.rows[0];
-  await enqueueDeployment(redis, deployment.id);
+  if (!deployment) return res.code(404).send({ error: "Project not found" });
 
+  // If Redis is briefly down the deployment stays queued and the worker re-queues it.
+  try {
+    await enqueueDeployment(redis, deployment.id);
+    await db.query("UPDATE deployments SET enqueued_at = NOW() WHERE id = $1", [deployment.id]);
+  } catch (error) {
+    req.log.warn({ err: error }, "Could not enqueue deployment; the worker will pick it up");
+  }
   return res.status(201).send(deployment);
 });
 
-app.get<{ Params: { id: string } }>("/deployments/:id", async (req, reply) => {
+app.post<{ Params: { id: string } }>("/deployments/:id/cancel", { schema: { params: uuidParams } }, async (req, reply) => {
+  const result = await db.query(
+    `UPDATE deployments SET status = 'cancelled', error_message = 'Cancelled by user',
+            finished_at = CASE WHEN status = 'queued' THEN NOW() END, updated_at = NOW()
+     WHERE id = $1 AND status IN ('queued', 'building') RETURNING id, status`, [req.params.id]);
+  if (result.rows[0]) return result.rows[0];
+  const exists = await db.query("SELECT status FROM deployments WHERE id = $1", [req.params.id]);
+  if (!exists.rows[0]) return reply.code(404).send({ error: "Deployment not found" });
+  return reply.code(409).send({ error: `Deployment already ${exists.rows[0].status}` });
+});
+
+app.delete<{ Params: { id: string } }>("/projects/:id", { schema: { params: uuidParams } }, async (req, reply) => {
+  const client = await db.connect();
+  let removed;
+  try {
+    await client.query("BEGIN");
+    const { rows: [project] } = await client.query("SELECT slug FROM projects WHERE id = $1 FOR UPDATE", [req.params.id]);
+    if (!project) {
+      await client.query("ROLLBACK");
+      return reply.code(404).send({ error: "Project not found" });
+    }
+    const artifacts = await client.query(
+      "SELECT container_name, image_tag FROM deployments WHERE project_id = $1", [req.params.id]);
+    // Running builds notice the missing project when they try to go live and clean up after themselves.
+    await client.query("UPDATE projects SET active_deployment_id = NULL WHERE id = $1", [req.params.id]);
+    await client.query("DELETE FROM projects WHERE id = $1", [req.params.id]);
+    await client.query("COMMIT");
+    removed = { slug: project.slug as string, artifacts: artifacts.rows };
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+
+  await redis.del([`runix:route:${removed.slug}`, `runix:last_active:${removed.slug}`,
+    `runix:metrics:req:${removed.slug}`, `runix:metrics:err:${removed.slug}`, `runix:metrics:latency:${removed.slug}`]).catch(() => {});
+  for (const { container_name, image_tag } of removed.artifacts) {
+    if (container_name) await removeContainer(container_name).catch(() => {});
+    if (image_tag) await removeImage(image_tag);
+  }
+  const staticRoot = path.resolve("data", "static");
+  const staticDir = path.resolve(staticRoot, removed.slug);
+  if (path.dirname(staticDir) === staticRoot) await rm(staticDir, { recursive: true, force: true }).catch(() => {});
+  return reply.code(204).send();
+});
+
+app.get<{ Params: { id: string } }>("/deployments/:id", { schema: { params: uuidParams } }, async (req, reply) => {
   const { id } = req.params;
   const res = await db.query(
-    `SELECT id, project_id, status, container_name, port, error_message, created_at, updated_at
+    `SELECT id, project_id, status, commit_sha, container_name, port, error_message, created_at, updated_at, started_at, finished_at
      FROM deployments
      WHERE id = $1`,
     [id]
@@ -179,7 +262,7 @@ app.get<{ Params: { id: string } }>("/deployments/:id", async (req, reply) => {
   return res.rows[0];
 });
 
-app.get<{ Params: { id: string } }>("/deployments/:id/logs", async (req, reply) => {
+app.get<{ Params: { id: string } }>("/deployments/:id/logs", { schema: { params: uuidParams } }, async (req, reply) => {
   const { id } = req.params;
   const res = await db.query(
     `SELECT d.id, d.status, d.build_logs, d.error_message,
@@ -195,7 +278,23 @@ app.get<{ Params: { id: string } }>("/deployments/:id/logs", async (req, reply) 
   return res.rows[0];
 });
 
-app.listen({ port: Number(process.env.API_PORT) || 4000, host: "127.0.0.1" }).catch((error) => {
-    app.log.error(error)
-    process.exitCode = 1
-})
+async function start() {
+  await migrate();
+  await redis.connect();
+  await app.listen({ port: Number(process.env.API_PORT) || 4000, host: "127.0.0.1" });
+}
+
+start().catch((error) => {
+  app.log.error(error);
+  process.exit(1);
+});
+
+for (const signal of ["SIGTERM", "SIGINT"] as const) {
+  process.once(signal, async () => {
+    app.log.info(`${signal} received, closing`);
+    await app.close().catch(() => {});
+    await redis.quit().catch(() => {});
+    await db.end().catch(() => {});
+    process.exit(0);
+  });
+}
