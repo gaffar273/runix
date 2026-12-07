@@ -277,6 +277,21 @@ button.danger { background: var(--color-error); border-color: var(--color-error)
 .cliDeploy summary { cursor: pointer; }
 .cliDeploy[open] summary { margin-bottom: 4px; }
 pre.commands { min-height: 0; margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--color-log); color: var(--color-fg); font-size: 12px; }
+
+/* Custom domains */
+.domainRow { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--color-hairline); }
+.domainRow > div { display: grid; gap: 2px; min-width: 0; }
+.domainRow a { overflow-wrap: anywhere; }
+.dns { color: var(--color-fg-dim); }
+.dns::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; background: var(--color-fg-faint); }
+.dns-ok::before { background: var(--color-success); }
+.dns-elsewhere::before, .dns-missing::before { background: var(--color-warning); }
+.domainAdd { display: flex; align-items: end; gap: 10px; margin-top: 14px; }
+.domainAdd label { flex: 1; }
+.dnsHelp { margin-top: 20px; }
+.dnsHelp table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 8px 0; }
+.dnsHelp th, .dnsHelp td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--color-hairline); }
+.dnsHelp th { color: var(--color-fg-dim); font-weight: 500; }
 .authSwitch { display: flex; justify-content: center; gap: 14px; flex-wrap: wrap; margin-top: 12px; }
 .linkButton { padding: 0; border: 0; background: none; box-shadow: none; color: var(--color-brand-light); font-weight: 500; }
 .linkButton:hover { background: none; text-decoration: underline; }

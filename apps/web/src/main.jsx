@@ -184,6 +184,94 @@ function Config({ project, variables }) {
   </form>;
 }
 
+const dnsLabels = {
+  ok: "DNS points here",
+  elsewhere: "DNS points to another server",
+  missing: "No DNS record yet",
+  unknown: "DNS not checked (no base domain)",
+};
+
+function Domains({ project }) {
+  const [data, setData] = useState(null);
+  const [hostname, setHostname] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function load() {
+    try { setData(await api("/projects/" + project.id + "/domains")); }
+    catch (err) { setError(err.message); }
+  }
+  useEffect(() => { setData(null); load(); }, [project.id]);
+
+  async function add(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await api("/projects/" + project.id + "/domains", "POST", { hostname });
+      setHostname("");
+      await load();
+    } catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  }
+
+  async function remove(name) {
+    if (!confirm(`Remove ${name}? It stops serving this app straight away.`)) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api("/projects/" + project.id + "/domains/" + encodeURIComponent(name), "DELETE");
+      await load();
+    } catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  }
+
+  const target = data?.target;
+  return <section className="card editor">
+    <h2>Domains</h2>
+    <dl className="details"><div><dt>App URL</dt><dd>
+      {project.active_deployment_id ? <a href={project.url} target="_blank" rel="noreferrer">{project.url}</a> : <code>{project.url}</code>}
+    </dd></div></dl>
+
+    <h3>Custom domains</h3>
+    {!data && !error && <p>Loading domains…</p>}
+    {data && data.domains.length === 0 && <p className="empty">No custom domains yet.</p>}
+    {data?.domains.map(domain => <div className="domainRow" key={domain.hostname}>
+      <div>
+        <a href={"https://" + domain.hostname} target="_blank" rel="noreferrer">{domain.hostname}</a>
+        <small className={"dns dns-" + domain.dns.status}>
+          {dnsLabels[domain.dns.status]}{domain.dns.status === "elsewhere" && `: ${domain.dns.addresses.join(", ")}`}
+        </small>
+      </div>
+      <button type="button" className="quiet" disabled={busy} onClick={() => remove(domain.hostname)}>Remove</button>
+    </div>)}
+
+    <form className="domainAdd" onSubmit={add}>
+      <label>Add a domain<input required placeholder="app.example.com" value={hostname} disabled={busy}
+        onChange={event => setHostname(event.target.value)} /></label>
+      <button disabled={busy}>Add domain</button>
+    </form>
+    {error && <p role="alert">{error}</p>}
+
+    {target && <div className="dnsHelp">
+      <h3>DNS setup</h3>
+      <p className="empty">At your domain provider, create one of these records, then wait for DNS to update
+        (usually a few minutes). HTTPS is set up automatically on the first visit.</p>
+      <table>
+        <thead><tr><th>Type</th><th>Name</th><th>Value</th><th>Use for</th></tr></thead>
+        <tbody>
+          {target.addresses.filter(address => !address.includes(":")).map(address =>
+            <tr key={address}><td>A</td><td><code>app</code> or <code>@</code></td><td><code>{address}</code></td><td>Any domain</td></tr>)}
+          {target.addresses.filter(address => address.includes(":")).map(address =>
+            <tr key={address}><td>AAAA</td><td><code>app</code> or <code>@</code></td><td><code>{address}</code></td><td>Any domain (IPv6)</td></tr>)}
+          {target.cname && <tr><td>CNAME</td><td><code>app</code></td><td><code>{target.cname}</code></td><td>Subdomains only, not the root domain</td></tr>}
+        </tbody>
+      </table>
+      <p className="empty">Using Cloudflare? Set the record to “DNS only” (grey cloud) until the domain shows “DNS points here”.</p>
+    </div>}
+  </section>;
+}
+
 const configurationSections = [
   ["", "General"],
   ["domains", "Domains"],
@@ -197,12 +285,7 @@ function ProjectConfiguration({ project, section }) {
   const settingsLink = "#project/" + project.id + "/settings";
   let content;
   if (section === "domains") {
-    content = <section className="card editor">
-      <h2>Domains</h2>
-      <dl className="details"><div><dt>App URL</dt><dd>
-        {project.active_deployment_id ? <a href={project.url} target="_blank" rel="noreferrer">{project.url}</a> : <code>{project.url}</code>}
-      </dd></div></dl>
-    </section>;
+    content = <Domains project={project} />;
   } else if (section === "source") {
     content = <section className="card editor">
       <h2>Git source</h2>

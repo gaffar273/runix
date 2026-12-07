@@ -56,7 +56,8 @@ http://127.0.0.1:4081 {
 	}
 }
 
-http://*.{$RUNIX_BASE_DOMAIN:localhost} {
+# Project hosts and custom domains: HTTP goes to HTTPS. Caddy answers ACME HTTP challenges first.
+http:// {
 	redir https://{host}{uri} 308
 }
 
