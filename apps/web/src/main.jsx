@@ -6,6 +6,7 @@ import "./coolify/theme.css";
 import { copyTextToClipboard } from "./coolify/clipboard.js";
 import "./style.css";
 import { api, AuthGate, KeySettings, logout, runtimeLogsUrl } from "./auth.jsx";
+import { GithubReturn, GithubSettings, RepoPicker, slugify } from "./github.jsx";
 
 function ResourceLimitFields({ config, onChange, disabled }) {
   return <fieldset disabled={disabled}>
@@ -26,6 +27,18 @@ function CreateProject({ onCreate, onCancel }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [mode, setMode] = useState("server");
+  const [fields, setFields] = useState({ name: "", slug: "", repoUrl: "", branch: "main" });
+  const [slugEdited, setSlugEdited] = useState(false);
+  const change = name => event => {
+    const value = event.target.value;
+    if (name === "slug") setSlugEdited(true);
+    setFields(previous => ({ ...previous, [name]: value, ...(name === "name" && !slugEdited && { slug: slugify(value) }) }));
+  };
+  function pick(repo) {
+    const name = repo.fullName.split("/")[1];
+    setFields({ name, slug: slugify(name), repoUrl: repo.url, branch: repo.defaultBranch });
+    setSlugEdited(false);
+  }
   async function submit(event) {
     event.preventDefault();
     setBusy(true);
@@ -36,12 +49,17 @@ function CreateProject({ onCreate, onCancel }) {
     } catch (err) { setError(err.message); }
     finally { setBusy(false); }
   }
-  return <><h1>New project</h1><form className="card editor" onSubmit={submit}>
+  return <><h1>New project</h1>
+    <section className="card editor">
+      <h2>Import Git repository</h2>
+      <RepoPicker onPick={pick} />
+    </section>
+    <form className="card editor" onSubmit={submit}>
     <h2>Project details</h2>
-    <label>Project name<input name="name" required autoFocus placeholder="Storefront" /></label>
-    <label>Subdomain slug<input name="slug" required maxLength="63" pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?" placeholder="storefront" /></label>
-    <label>Git repository<input name="repoUrl" required placeholder="https://github.com/owner/repo" /></label>
-    <div className="pair"><label>Branch<input name="branch" defaultValue="main" required /></label>
+    <label>Project name<input name="name" required autoFocus placeholder="Storefront" value={fields.name} onChange={change("name")} /></label>
+    <label>Subdomain slug<input name="slug" required maxLength="63" pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?" placeholder="storefront" value={fields.slug} onChange={change("slug")} /></label>
+    <label>Git repository<input name="repoUrl" required placeholder="https://github.com/owner/repo" value={fields.repoUrl} onChange={change("repoUrl")} /></label>
+    <div className="pair"><label>Branch<input name="branch" required value={fields.branch} onChange={change("branch")} /></label>
     <label>Deployment mode<select name="deploymentMode" value={mode} onChange={event => setMode(event.target.value)}><option value="server">Server</option><option value="serverless">Serverless</option><option value="static">Static site</option></select></label></div>
     {mode !== "static" && <ResourceLimitFields disabled={busy} />}
     {mode === "serverless" && <label>Idle timeout (seconds)<input name="idleTimeoutSec" type="number" min="1" max="2147483647" defaultValue="300" required /></label>}
@@ -669,8 +687,8 @@ function Dashboard() {
       </button>
       <button className="quiet" onClick={logout}>Logout / Switch Key</button>
     </header>
-    <main>{error && <p role="alert">{error} <button onClick={load}>Retry</button></p>}
-      {settings ? <KeySettings /> : creating ? <CreateProject onCancel={() => { location.hash = "overview"; }} onCreate={async p => { await load(); location.hash = "project/" + p.id; }} /> :
+    <main><GithubReturn />{error && <p role="alert">{error} <button onClick={load}>Retry</button></p>}
+      {settings ? <><GithubSettings /><KeySettings /></> : creating ? <CreateProject onCancel={() => { location.hash = "overview"; }} onCreate={async p => { await load(); location.hash = "project/" + p.id; }} /> :
         project ? <Project key={project.id} project={project} page={page} detail={detail} refreshProjects={load} /> : projects ? <Workspace projects={projects} deploymentsOnly={deploymentsOnly} /> : !error && <p>Loading projects…</p>}
     </main></div></div>;
 }

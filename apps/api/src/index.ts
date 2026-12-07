@@ -7,7 +7,7 @@ import { rm } from "node:fs/promises";
 import { removeContainer, removeImage } from "@runix/shared/container";
 import { projectUrl, projectSlug } from "@runix/shared/domain";
 import { registerGithub } from "./github.js";
-import { activateDeployment, db, DeploymentError, migrate } from "@runix/db";
+import { activateDeployment, db, DeploymentError, GithubError, migrate } from "@runix/db";
 import { createRedisClient, enqueueDeployment } from "@runix/queue";
 
 const resourceSchema = {
@@ -31,6 +31,7 @@ registerMetrics(app, redis);
 
 app.setErrorHandler((error: FastifyError, req, reply) => {
   if (error instanceof DeploymentError) return reply.code(error.statusCode).send({ error: error.message });
+  if (error instanceof GithubError) return reply.code(error.status === 409 ? 409 : 502).send({ error: error.message });
   // Postgres: invalid input / foreign key / check constraint are the caller's mistake.
   const code = (error as { code?: string }).code;
   if (code === "22P02" || code === "23503" || code === "23514") return reply.code(400).send({ error: error.message });

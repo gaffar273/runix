@@ -263,3 +263,14 @@ textarea { font-family: monospace; }
 .dangerZone h3 { margin: 0; font-size: 14px; }
 .dangerZone p { margin: 0; }
 button.danger { background: var(--color-error); border-color: var(--color-error); color: #fff; }
+
+.repoPicker { display: grid; gap: 8px; }
+.repoList { display: grid; border: 1px solid var(--color-hairline); border-radius: 9px; overflow: hidden; }
+.repoList > .empty { margin: 0; padding: 10px 12px; }
+.repoRow { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; overflow-wrap: anywhere; }
+.repoRow + .repoRow { border-top: 1px solid var(--color-hairline); }
+.repoRow .actions { display: flex; gap: 8px; }
+.badge { margin-left: 6px; padding: 1px 6px; border: 1px solid var(--color-hairline); border-radius: 99px; color: var(--color-fg-dim); font-size: 11px; }
+.notice { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.dangerZone summary { cursor: pointer; color: var(--color-fg-dim); }
+.divider-or { color: var(--color-fg-dim); font-size: 12px; text-align: center; }
