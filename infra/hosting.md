@@ -61,6 +61,10 @@ EnvironmentFile=/etc/caddy/runix.env
 
 6. Allow the Caddy service to traverse the checkout path and read `apps/web/dist`. Run `sudo systemctl restart caddy`, then open the HTTPS base domain and create the admin account with the setup key (`RUNIX_API_KEY`). Caddy obtains the base certificate automatically. For project hosts, Caddy checks the slug against the API before obtaining a certificate on first access. Wildcard DNS covers newly created projects with no DNS changes per project. Certificates are issued per hostname.
 
+## Custom domains
+
+A project can also be served at your own domains. In the dashboard, open the project's Configuration → Domains, add the hostname (for example `app.example.com`), then create the DNS record the page shows: an `A` (and `AAAA` if you use IPv6) record with the server's address, or, for a subdomain, a `CNAME` to `<slug>.<base-domain>`. The page shows whether the domain's DNS reaches the server yet. Caddy obtains the certificate on the first HTTPS visit, after the API confirms the domain belongs to a project. Ports 80 and 443 must be open. With Cloudflare, use "DNS only" until the certificate is issued. A hostname can belong to one project only; removing it stops serving it within a minute.
+
 ## Accounts
 
 The first visit to the dashboard asks for the admin account and the setup key (`RUNIX_API_KEY` from `/srv/runix/.env`, also in `/root/runix-credentials.txt`), so nobody else can claim a fresh server. Projects, API keys and GitHub connections made before accounts existed move to that admin.

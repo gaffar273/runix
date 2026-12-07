@@ -5,7 +5,8 @@ import fastify, { type FastifyError } from "fastify";
 import path from "node:path";
 import { rm } from "node:fs/promises";
 import { removeContainer, removeImage } from "@runix/shared/container";
-import { projectUrl, projectSlug } from "@runix/shared/domain";
+import { domainKey, projectUrl } from "@runix/shared/domain";
+import { registerDomains } from "./domains.js";
 import { registerGithub } from "./github.js";
 import { registerUploads, UPLOADS_ROOT } from "./uploads.js";
 import { activateDeployment, db, DeploymentError, GithubError, migrate } from "@runix/db";
@@ -30,6 +31,7 @@ registerGithub(app, redis);
 registerRuntimeLogs(app);
 registerMetrics(app, redis);
 registerUploads(app, redis, (req, projectId) => canAccessProject(req.caller, projectId));
+registerDomains(app, redis);
 
 app.setErrorHandler((error: FastifyError, req, reply) => {
   if (error instanceof DeploymentError) return reply.code(error.statusCode).send({ error: error.message });
@@ -57,13 +59,6 @@ app.post<{ Params: { id: string }; Body: { deploymentId: string } }>("/projects/
     throw new DeploymentError(502, `Rollback failed, the current version keeps serving: ${(error as Error).message}`);
   }
   return { active_deployment_id: req.body.deploymentId };
-});
-
-app.get<{ Querystring: { domain?: string } }>("/internal/tls", async (req, reply) => {
-  const slug = projectSlug(req.query.domain || "");
-  if (!slug) return reply.code(403).send();
-  const result = await db.query("SELECT 1 FROM projects WHERE slug = $1", [slug]);
-  return reply.code(result.rowCount ? 200 : 403).send();
 });
 
 app.get("/projects", async (req) => {
@@ -247,11 +242,13 @@ app.delete<{ Params: { id: string } }>("/projects/:id", { schema: { params: uuid
     }
     const artifacts = await client.query(
       "SELECT container_name, image_tag FROM deployments WHERE project_id = $1", [req.params.id]);
+    const domains = await client.query("SELECT hostname FROM domains WHERE project_id = $1", [req.params.id]);
     // Running builds notice the missing project when they try to go live and clean up after themselves.
     await client.query("UPDATE projects SET active_deployment_id = NULL WHERE id = $1", [req.params.id]);
     await client.query("DELETE FROM projects WHERE id = $1", [req.params.id]);
     await client.query("COMMIT");
-    removed = { slug: project.slug as string, artifacts: artifacts.rows };
+    removed = { slug: project.slug as string, artifacts: artifacts.rows,
+      domainKeys: domains.rows.map(row => domainKey(row.hostname)) };
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
     throw error;
@@ -260,7 +257,7 @@ app.delete<{ Params: { id: string } }>("/projects/:id", { schema: { params: uuid
   }
 
   await redis.del([`runix:route:${removed.slug}`, `runix:last_active:${removed.slug}`,
-    `runix:metrics:req:${removed.slug}`, `runix:metrics:err:${removed.slug}`, `runix:metrics:latency:${removed.slug}`]).catch(() => {});
+    `runix:metrics:req:${removed.slug}`, `runix:metrics:err:${removed.slug}`, `runix:metrics:latency:${removed.slug}`, ...removed.domainKeys]).catch(() => {});
   for (const { container_name, image_tag } of removed.artifacts) {
     if (container_name) await removeContainer(container_name).catch(() => {});
     if (image_tag) await removeImage(image_tag);

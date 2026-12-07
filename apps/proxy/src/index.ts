@@ -1,7 +1,7 @@
 import { serverlessResolver } from "./serverless.js";
 import http from "node:http";
 import net from "node:net";
-import { projectSlug, baseDomain } from "@runix/shared/domain";
+import { baseDomain, domainKey, projectSlug } from "@runix/shared/domain";
 import path from "node:path";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { db } from "@runix/db";
@@ -9,6 +9,8 @@ import { createRedisClient } from "@runix/queue";
 
 const PROXY_PORT = Number(process.env.PROXY_PORT) || 8080;
 const CACHE_TTL_SEC = 300;
+// The API drops a domain's cache entry when the domain is added or removed; this only bounds staleness.
+const DOMAIN_CACHE_TTL_SEC = 60;
 const routeKey = (slug: string) => `runix:route:${slug}`;
 
 // Reuse upstream connections instead of opening a TCP connection per request.
@@ -61,10 +63,8 @@ const MIME_TYPES: Record<string, string> = {
   ".webmanifest": "application/manifest+json",
 };
 
-function extractSlug(hostHeader: string | undefined): string | null {
-  if (!hostHeader) return null;
-  const hostname = hostHeader.split(":")[0].toLowerCase();
-  return projectSlug(hostname);
+function hostnameOf(hostHeader: string | undefined) {
+  return hostHeader?.split(":")[0].toLowerCase().replace(/\.$/, "") || null;
 }
 
 function withinRoot(root: string, filePath: string): boolean {
@@ -154,6 +154,21 @@ async function startProxy() {
     return port ? { type: "server", port } : null;
   }
 
+  /** The project slug for a request's Host: <slug>.<base domain>, or a custom domain. */
+  async function resolveSlug(hostHeader: string | undefined): Promise<string | null> {
+    const hostname = hostnameOf(hostHeader);
+    if (!hostname) return null;
+    if (hostname === baseDomain || hostname.endsWith(`.${baseDomain}`)) return projectSlug(hostname);
+
+    const cached = await redis.get(domainKey(hostname)).catch(() => null);
+    if (cached !== null) return cached || null;
+    const { rows: [row] } = await db.query(
+      "SELECT p.slug FROM domains d JOIN projects p ON p.id = d.project_id WHERE d.hostname = $1", [hostname]);
+    // Unknown hostnames are cached as "", so random Host headers do not reach Postgres every time.
+    await redis.set(domainKey(hostname), row?.slug ?? "", { EX: DOMAIN_CACHE_TTL_SEC }).catch(() => {});
+    return row?.slug ?? null;
+  }
+
   async function resolveRoute(slug: string): Promise<RouteTarget | null> {
     const cached = await redis.get(routeKey(slug)).catch(() => null);
     if (cached) {
@@ -194,10 +209,18 @@ async function startProxy() {
   }
 
   const server = http.createServer(async (req, res) => {
-    const slug = extractSlug(req.headers.host);
+    let slug: string | null;
+    try {
+      slug = await resolveSlug(req.headers.host);
+    } catch (err: any) {
+      console.error("Proxy lookup failed:", err.message);
+      res.writeHead(500, { "Content-Type": "text/plain" });
+      res.end("Internal Proxy Error");
+      return;
+    }
     if (!slug) {
-      res.writeHead(400, { "Content-Type": "text/plain" });
-      res.end(`Invalid host. Use <project-slug>.${baseDomain}`);
+      res.writeHead(404, { "Content-Type": "text/plain" });
+      res.end(`Unknown host. Use <project-slug>.${baseDomain} or a domain added to a project.`);
       return;
     }
 
@@ -267,13 +290,14 @@ async function startProxy() {
   // WebSockets (and other Upgrade requests) are tunnelled as raw TCP once the upstream accepts.
   server.on("upgrade", async (req: http.IncomingMessage, socket: net.Socket, head: Buffer) => {
     socket.on("error", () => socket.destroy());
-    const slug = extractSlug(req.headers.host);
     const reject = (status: string) => {
       if (socket.writable) socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
     };
-    if (!slug) return reject("400 Bad Request");
+    let slug: string | null;
     let target: RouteTarget | null;
     try {
+      slug = await resolveSlug(req.headers.host);
+      if (!slug) return reject("404 Not Found");
       target = await resolveRoute(slug);
     } catch (error) {
       console.error("Proxy lookup failed:", (error as Error).message);
@@ -316,7 +340,7 @@ async function startProxy() {
   server.keepAliveTimeout = 65_000;
 
   server.listen(PROXY_PORT, "127.0.0.1", () => {
-    console.log(`Runix Proxy listening for *.${baseDomain} on port ${PROXY_PORT}`);
+    console.log(`Runix Proxy listening for *.${baseDomain} and custom domains on port ${PROXY_PORT}`);
   });
 
   for (const signal of ["SIGTERM", "SIGINT"] as const) {
