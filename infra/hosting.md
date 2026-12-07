@@ -16,7 +16,19 @@ Run `npm run dev:infra`. The API and the worker apply database migrations themse
 
 Run `npm run dev:api`, `npm run dev:worker`, `npm run dev:proxy`, and `npm run dev:web` in separate terminals. Open the URL Vite prints. Create a project with a cloneable Git URL, branch, and mode. Use Configuration to save environment variables and the server's listening port. Deploy queues a build. Select a deployment to view its logs. The live app opens at `http://<slug>.localhost:8080`.
 
-## Linux VM
+## Linux VM: one-command install
+
+On a fresh Ubuntu (22.04+) or Debian (12+) VM, point DNS at it first (see below), then run:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/gaffar273/runix/main/infra/install.sh | sudo bash -s -- --domain runix.example.com
+```
+
+The installer sets up Docker, Node.js, Caddy, Postgres and Redis, a `runix` service user, the systemd services, HTTPS, generated secrets (`/srv/runix/.env`) and a dashboard password. On VMs with less than 2.5 GB of memory it adds a 2 GB swap file (`--no-swap` skips that). At the end it prints the dashboard URL, the admin password and the API key, and saves them to `/root/runix-credentials.txt`. Run the same command again to update Runix: secrets, data and the password are kept. `--help` lists the options, such as `--branch` and `--admin-password`.
+
+The rest of this section describes the same setup by hand.
+
+## Linux VM: manual install
 
 Use any Linux VM with systemd, the same Node/npm and Git prerequisites, Docker Engine from Docker's own repository (`curl -fsSL https://get.docker.com | sh`; it includes the BuildKit/buildx plugin that builds need, which distribution `docker.io` packages may lack), and stock Caddy 2.8+ installed as a system service. Use a stable public IP. Set A records for your base domain and its wildcard to that IP, for example `runix.example.com` and `*.runix.example.com`. Publish AAAA records only if IPv6 reaches the same VM. Allow inbound TCP 80 and 443, plus administrative SSH access. The API, proxy, database and Redis use loopback.
 
