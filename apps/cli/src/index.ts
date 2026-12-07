@@ -1,37 +1,54 @@
 #!/usr/bin/env node
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
+import { appendFile, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import path from "node:path";
-import { parseArgs } from "node:util";
+import { parseArgs, promisify } from "node:util";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
+import { gzipSync } from "node:zlib";
 
 type Config = { apiUrl: string; apiKey: string };
-type Project = { id: string; slug: string; deployment_mode: string; active_status: string | null;
-  active_deployment_id: string | null; url: string };
+type Project = { id: string; name: string; slug: string; deployment_mode: string; active_status: string | null;
+  active_deployment_id: string | null; url: string; repo_url: string };
 type Build = { status: string; build_logs: string; error_message?: string };
 type Metrics = { container: { cpuPercent: number; memoryUsage: string; memoryLimit: string } | null;
   proxy: { requests: number; errors: number; avgLatencyMs: number | null } };
+type Link = { projectId: string; slug: string; apiUrl: string };
+
+const run = promisify(execFile);
 const directory = path.join(homedir(), ".runix");
 const configFile = path.join(directory, "config.json");
-const usage = `runix login --url <api_url> --key <api_key>
-runix projects
-runix deploy <slug>
-runix logs <slug>
-runix rollback <slug> <deployment_id>
-runix metrics <slug>`;
+const usage = `Usage:
+  runix login --url <runix_url> --key <api_key>
+  runix deploy [folder] [--name <name>] [--slug <slug>] [--mode server|static|serverless] [--port <port>]
+      Uploads the folder (default: the current one) and deploys it. The first deploy creates
+      the project and links the folder to it in .runix/project.json.
+  runix link <slug> [folder]       Link a folder to an existing project
+  runix redeploy <slug>            Deploy a project again from its repository or last upload
+  runix projects
+  runix logs <slug>
+  runix rollback <slug> <deployment_id>
+  runix metrics <slug>`;
 
-async function request(config: Config, route: string, body?: object) {
+async function request(config: Config, route: string, options: { method?: string; json?: object; body?: Buffer; type?: string } = {}) {
+  const { json, body } = options;
   const response = await fetch(config.apiUrl + route, {
-    method: body ? "POST" : "GET",
-    headers: { Authorization: "Bearer " + config.apiKey, ...(body && { "Content-Type": "application/json" }) },
-    body: body && JSON.stringify(body), redirect: "error",
+    method: options.method ?? (json || body ? "POST" : "GET"),
+    headers: {
+      Authorization: "Bearer " + config.apiKey,
+      ...(json && { "Content-Type": "application/json" }),
+      ...(body && { "Content-Type": options.type ?? "application/octet-stream" }),
+    },
+    body: json ? JSON.stringify(json) : body, redirect: "error",
   });
   if (!response.ok) {
     const detail = await response.json().catch(() => ({})) as { error?: string; message?: string };
-    throw new Error(detail.message || detail.error || `API returned HTTP ${response.status}`);
+    const error = new Error(detail.message || detail.error || `API returned HTTP ${response.status}`) as Error & { status: number };
+    error.status = response.status;
+    throw error;
   }
   return response;
 }
@@ -42,26 +59,37 @@ async function list(config: Config): Promise<Project[]> {
   return projects;
 }
 
+/** The dashboard URL serves the API under /api; a bare API URL (local development) works too. */
+async function findApi(base: string) {
+  for (const candidate of [base + "/api", base]) {
+    const health = await fetch(candidate + "/health", { redirect: "error" }).then(r => r.json(), () => null).catch(() => null);
+    if (health && typeof health === "object" && "postgres" in health) return candidate;
+  }
+  throw new Error(`No Runix server answers at ${base}`);
+}
+
 async function login(args: string[]) {
   const { values } = parseArgs({ args, options: { url: { type: "string" }, key: { type: "string" } } });
   if (!values.url || !values.key) throw new Error(usage);
   const url = new URL(values.url);
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash)
-    throw new Error("Use an HTTP(S) API base URL");
-  const config = { apiUrl: url.href.replace(/\/+$/, ""), apiKey: values.key };
+    throw new Error("Use an HTTP(S) URL such as https://runix.example.com");
+  const config = { apiUrl: await findApi(url.href.replace(/\/+$/, "")), apiKey: values.key };
   await list(config);
-  await mkdir(directory, { recursive: true, mode: 0o700 });
-  const temp = path.join(directory, randomUUID() + ".tmp");
-  try {
-    await writeFile(temp, JSON.stringify(config) + "\n", { mode: 0o600, flag: "wx" });
-    await rename(temp, configFile);
-  } finally { await rm(temp, { force: true }); }
+  await writePrivate(configFile, config);
   console.log("Logged in to " + config.apiUrl);
 }
 
-async function deploy(config: Config, project: Project) {
-  const { id } = await (await request(config, "/deployments", { projectId: project.id })).json() as { id: string };
-  console.error("Deployment " + id);
+async function writePrivate(file: string, value: object) {
+  await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+  const temp = path.join(path.dirname(file), randomUUID() + ".tmp");
+  try {
+    await writeFile(temp, JSON.stringify(value, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+    await rename(temp, file);
+  } finally { await rm(temp, { force: true }); }
+}
+
+async function follow(config: Config, id: string) {
   let offset = 0;
   let status = "";
   for (;;) {
@@ -69,12 +97,240 @@ async function deploy(config: Config, project: Project) {
     const output = build.build_logs ?? "";
     process.stdout.write(output.slice(offset));
     offset = output.length;
-    if (build.status !== status) console.error(build.status);
+    if (build.status !== status) console.error("[" + build.status + "]");
     status = build.status;
     if (status === "failed" || status === "cancelled") throw new Error(build.error_message || `Deployment ${status}`);
     if (status === "live" || status === "sleeping") return;
     await delay(1000);
   }
+}
+
+async function redeploy(config: Config, project: Project) {
+  const { id } = await (await request(config, "/deployments", { json: { projectId: project.id } })).json() as { id: string };
+  console.error("Deployment " + id);
+  await follow(config, id);
+  console.log("\nLive at " + project.url);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Packing a folder: a minimal tar writer (regular files and folders only) plus gzip.
+
+const SKIP_ALWAYS = new Set([".git", "node_modules", ".runix", ".vercel", ".DS_Store", "__pycache__", ".venv", "venv"]);
+const isLocalEnv = (name: string) => /^\.env(\..+)?\.local$/.test(name);
+
+async function gitFiles(dir: string) {
+  try {
+    await run("git", ["-C", dir, "rev-parse", "--is-inside-work-tree"], { windowsHide: true });
+  } catch { return null; }
+  const { stdout } = await run("git", ["-C", dir, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "."],
+    { maxBuffer: 64 * 1024 * 1024, windowsHide: true });
+  return stdout.split("\0").filter(Boolean);
+}
+
+async function walk(dir: string, prefix = ""): Promise<string[]> {
+  const files: string[] = [];
+  for (const entry of await readdir(path.join(dir, prefix), { withFileTypes: true })) {
+    if (SKIP_ALWAYS.has(entry.name) || isLocalEnv(entry.name)) continue;
+    const relative = prefix ? prefix + "/" + entry.name : entry.name;
+    if (entry.isDirectory()) files.push(...await walk(dir, relative));
+    else if (entry.isFile()) files.push(relative);
+  }
+  return files;
+}
+
+function octal(block: Buffer, offset: number, length: number, value: number) {
+  block.write(value.toString(8).padStart(length - 1, "0") + "\0", offset, length, "latin1");
+}
+
+function tarHeader(name: string, size: number, type: "0" | "x", mode: number) {
+  const block = Buffer.alloc(512);
+  block.write(name, 0, 100, "utf8");
+  octal(block, 100, 8, mode);
+  octal(block, 108, 8, 0);
+  octal(block, 116, 8, 0);
+  octal(block, 124, 12, size);
+  octal(block, 136, 12, Math.floor(Date.now() / 1000));
+  block.write("        ", 148, 8, "latin1");
+  block.write(type, 156, 1, "latin1");
+  block.write("ustar\0" + "00", 257, 8, "latin1");
+  let sum = 0;
+  for (const byte of block) sum += byte;
+  block.write(sum.toString(8).padStart(6, "0") + "\0 ", 148, 8, "latin1");
+  return block;
+}
+
+const pad = (size: number) => Buffer.alloc((512 - (size % 512)) % 512);
+
+/** A PAX record carries names that do not fit the 100 bytes of a plain tar header. */
+function paxRecord(name: string) {
+  const body = ` path=${name}\n`;
+  let length = Buffer.byteLength(body);
+  length += String(length + String(length).length).length;
+  const record = Buffer.from(length + body, "utf8");
+  return [tarHeader("PaxHeader", record.length, "x", 0o644), record, pad(record.length)];
+}
+
+async function pack(dir: string) {
+  const listed = await gitFiles(dir);
+  const names = (listed ?? await walk(dir))
+    .map(name => name.replace(/\\/g, "/"))
+    .filter(name => !name.split("/").some(part => SKIP_ALWAYS.has(part)) && !isLocalEnv(path.posix.basename(name)));
+  const parts: Buffer[] = [];
+  let files = 0;
+  let bytes = 0;
+  for (const name of names.sort()) {
+    const info = await lstat(path.join(dir, name)).catch(() => null);
+    if (!info?.isFile()) continue; // deleted files git still lists, symlinks
+    const content = await readFile(path.join(dir, name));
+    if (Buffer.byteLength(name) > 99) parts.push(...paxRecord(name));
+    parts.push(tarHeader(Buffer.byteLength(name) > 99 ? name.slice(0, 90) : name, content.length, "0",
+      info.mode & 0o111 ? 0o755 : 0o644), content, pad(content.length));
+    files++;
+    bytes += content.length;
+  }
+  if (!files) throw new Error(`No files to upload in ${dir}`);
+  parts.push(Buffer.alloc(1024));
+  return { archive: gzipSync(Buffer.concat(parts)), files, bytes, fromGit: Boolean(listed) };
+}
+
+// ---------------------------------------------------------------------------------------------
+
+function slugify(value: string) {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 50).replace(/-+$/, "") || "app";
+}
+
+/** Server for anything with a start command or a Dockerfile, static for a front-end build or plain HTML. */
+async function detectMode(dir: string) {
+  const has = (file: string) => lstat(path.join(dir, file)).then(() => true, () => false);
+  if (await has("Dockerfile")) return "server";
+  const pkg = JSON.parse(await readFile(path.join(dir, "package.json"), "utf8").catch(() => "null"));
+  if (pkg) {
+    if (pkg.scripts?.start) return "server";
+    if (pkg.scripts?.build) return "static";
+    return "server";
+  }
+  return await has("index.html") ? "static" : "server";
+}
+
+async function readLink(dir: string): Promise<Link | null> {
+  return JSON.parse(await readFile(path.join(dir, ".runix", "project.json"), "utf8").catch(() => "null"));
+}
+
+async function writeLink(dir: string, link: Link) {
+  await mkdir(path.join(dir, ".runix"), { recursive: true });
+  await writeFile(path.join(dir, ".runix", "project.json"), JSON.stringify(link, null, 2) + "\n");
+  await writeFile(path.join(dir, ".runix", "README.txt"),
+    "This folder links the project to Runix (runix deploy). It holds no secrets; keep it out of Git.\n");
+  const gitignore = path.join(dir, ".gitignore");
+  const current = await readFile(gitignore, "utf8").catch(() => null);
+  if (current !== null && !/^\/?\.runix\/?$/m.test(current)) {
+    await appendFile(gitignore, (current.endsWith("\n") || !current ? "" : "\n") + ".runix\n");
+  }
+}
+
+async function createProject(config: Config, dir: string, values: { name?: string; slug?: string; mode?: string }) {
+  const name = values.name || path.basename(dir);
+  const mode = values.mode || await detectMode(dir);
+  if (!["server", "static", "serverless"].includes(mode)) throw new Error("--mode must be server, static or serverless");
+  let slug = values.slug || slugify(name);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const project = await (await request(config, "/projects", { json: { name, slug, deploymentMode: mode } })).json();
+      console.error(`Created project ${name} (${mode} mode) at ${slug}`);
+      return project as { id: string; slug: string };
+    } catch (error) {
+      // The subdomain is taken: pick a free variant unless the user asked for that exact slug.
+      if ((error as { status?: number }).status !== 409 || values.slug || attempt >= 4) throw error;
+      slug = slugify(name) + "-" + randomBytes(2).toString("hex");
+    }
+  }
+}
+
+async function deployFolder(config: Config, dir: string, values: { name?: string; slug?: string; mode?: string; port?: string }) {
+  const info = await lstat(dir).catch(() => null);
+  if (!info?.isDirectory()) throw new Error(`${dir} is not a folder`);
+  const projects = await list(config);
+  const link = await readLink(dir);
+  let project = link && link.apiUrl === config.apiUrl ? projects.find(item => item.id === link.projectId) : undefined;
+  if (link && !project) console.error("The linked project no longer exists; creating a new one.");
+  if (!project) {
+    const created = await createProject(config, dir, values);
+    await writeLink(dir, { projectId: created.id, slug: created.slug, apiUrl: config.apiUrl });
+    project = (await list(config)).find(item => item.id === created.id)!;
+  } else if (project.repo_url) {
+    console.error(`Note: ${project.slug} also deploys from ${project.repo_url}; this upload replaces it until the next push.`);
+  }
+  if (values.port) {
+    const port = Number(values.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("--port must be 1-65535");
+    await request(config, "/projects/" + project.id + "/config", { method: "PATCH", json: { containerPort: port } });
+  }
+
+  const { archive, files, bytes, fromGit } = await pack(dir);
+  console.error(`Uploading ${files} files (${(bytes / 1024 / 1024).toFixed(1)} MB, ${(archive.length / 1024 / 1024).toFixed(1)} MB compressed)` +
+    (fromGit ? ", following .gitignore" : ""));
+  const deployment = await (await request(config, "/projects/" + project.id + "/uploads",
+    { body: archive, type: "application/gzip" })).json() as { id: string };
+  console.error("Deployment " + deployment.id);
+  await follow(config, deployment.id);
+  console.log("\nLive at " + project.url);
+}
+
+async function main() {
+  const [command, ...args] = process.argv.slice(2);
+  if (!command || command === "--help" || command === "-h" || command === "help") return console.log(usage);
+  if (command === "login") return login(args);
+  const config: Config = JSON.parse(await readFile(configFile, "utf8").catch(() => {
+    throw new Error("Run runix login --url <runix_url> --key <api_key> first");
+  }));
+
+  if (command === "deploy") {
+    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
+      name: { type: "string" }, slug: { type: "string" }, mode: { type: "string" }, port: { type: "string" },
+    } });
+    if (positionals.length > 1) throw new Error(usage);
+    const target = positionals[0] ?? ".";
+    // Older usage: "runix deploy <slug>" redeploys an existing project.
+    const isFolder = await lstat(target).then(info => info.isDirectory(), () => false);
+    if (!isFolder && positionals[0]) {
+      const project = (await list(config)).find(item => item.slug === target);
+      if (!project) throw new Error(`${target} is neither a folder nor a project`);
+      return redeploy(config, project);
+    }
+    return deployFolder(config, path.resolve(target), values);
+  }
+
+  if (command === "link") {
+    if (args.length < 1 || args.length > 2) throw new Error(usage);
+    const project = (await list(config)).find(item => item.slug === args[0]);
+    if (!project) throw new Error("Unknown project: " + args[0]);
+    const dir = path.resolve(args[1] ?? ".");
+    await writeLink(dir, { projectId: project.id, slug: project.slug, apiUrl: config.apiUrl });
+    return console.log(`Linked ${dir} to ${project.slug}. Run runix deploy there to upload it.`);
+  }
+
+  const arity: Record<string, number> = { projects: 0, redeploy: 1, logs: 1, rollback: 2, metrics: 1 };
+  if (!(command in arity)) throw new Error(`Unknown command: ${command}\n\n${usage}`);
+  if (args.length !== arity[command]) throw new Error(usage);
+  const projects = await list(config);
+  if (command === "projects") {
+    console.table(projects.map(p => ({ slug: p.slug, mode: p.deployment_mode, status: p.active_status ?? "inactive",
+      source: p.repo_url || "upload", url: p.url })));
+    return;
+  }
+  const project = projects.find(p => p.slug === args[0]);
+  if (!project) throw new Error("Unknown project: " + args[0]);
+  if (command === "redeploy") return redeploy(config, project);
+  if (command === "logs") return logs(config, project);
+  if (command === "rollback") {
+    const result = await request(config, "/projects/" + project.id + "/rollback", { json: { deploymentId: args[1] } });
+    return console.log(await result.json());
+  }
+  const { proxy, container } = await (await request(config, "/projects/" + project.id + "/metrics")).json() as Metrics;
+  console.log("CPU:", container ? container.cpuPercent + "%" : "unavailable");
+  console.log("RAM:", container ? container.memoryUsage + " / " + container.memoryLimit : "unavailable");
+  console.log("Requests:", proxy.requests, "\nErrors:", proxy.errors);
+  console.log("Average latency:", proxy.avgLatencyMs == null ? "no samples" : proxy.avgLatencyMs.toFixed(1) + " ms");
 }
 
 async function logs(config: Config, project: Project) {
@@ -83,7 +339,7 @@ async function logs(config: Config, project: Project) {
     "/runtime-logs?" + new URLSearchParams({ token: config.apiKey }));
   if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream"))
     throw new Error("Expected a runtime log stream");
-  const lines = createInterface({ input: Readable.fromWeb(response.body), crlfDelay: Infinity });
+  const lines = createInterface({ input: Readable.fromWeb(response.body as any), crlfDelay: Infinity });
   let event = "";
   let data: string[] = [];
   for await (const line of lines) {
@@ -99,35 +355,6 @@ async function logs(config: Config, project: Project) {
       data = [];
     }
   }
-}
-
-async function main() {
-  const [command, ...args] = process.argv.slice(2);
-  if (!command || command === "--help" || command === "-h") return console.log(usage);
-  if (command === "login") return login(args);
-  const arity: Record<string, number> = { projects: 0, deploy: 1, logs: 1, rollback: 2, metrics: 1 };
-  if (args.length !== arity[command]) throw new Error(usage);
-  const config: Config = JSON.parse(await readFile(configFile, "utf8").catch(() => {
-    throw new Error("Run runix login --url <api_url> --key <api_key> first");
-  }));
-  const projects = await list(config);
-  if (command === "projects") {
-    console.table(projects.map(p => ({ slug: p.slug, mode: p.deployment_mode, status: p.active_status ?? "inactive", url: p.url })));
-    return;
-  }
-  const project = projects.find(p => p.slug === args[0]);
-  if (!project) throw new Error("Unknown project: " + args[0]);
-  if (command === "deploy") return deploy(config, project);
-  if (command === "logs") return logs(config, project);
-  if (command === "rollback") {
-    const result = await request(config, "/projects/" + project.id + "/rollback", { deploymentId: args[1] });
-    return console.log(await result.json());
-  }
-  const { proxy, container } = await (await request(config, "/projects/" + project.id + "/metrics")).json() as Metrics;
-  console.log("CPU:", container ? container.cpuPercent + "%" : "unavailable");
-  console.log("RAM:", container ? container.memoryUsage + " / " + container.memoryLimit : "unavailable");
-  console.log("Requests:", proxy.requests, "\nErrors:", proxy.errors);
-  console.log("Average latency:", proxy.avgLatencyMs == null ? "no samples" : proxy.avgLatencyMs.toFixed(1) + " ms");
 }
 
 main().catch(error => { console.error(error.message); process.exitCode = 1; });

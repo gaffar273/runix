@@ -7,6 +7,7 @@ import { rm } from "node:fs/promises";
 import { removeContainer, removeImage } from "@runix/shared/container";
 import { projectUrl, projectSlug } from "@runix/shared/domain";
 import { registerGithub } from "./github.js";
+import { registerUploads, UPLOADS_ROOT } from "./uploads.js";
 import { activateDeployment, db, DeploymentError, GithubError, migrate } from "@runix/db";
 import { createRedisClient, enqueueDeployment } from "@runix/queue";
 
@@ -28,6 +29,7 @@ registerAuth(app);
 registerGithub(app, redis);
 registerRuntimeLogs(app);
 registerMetrics(app, redis);
+registerUploads(app, redis, async () => true);
 
 app.setErrorHandler((error: FastifyError, req, reply) => {
   if (error instanceof DeploymentError) return reply.code(error.statusCode).send({ error: error.message });
@@ -108,11 +110,12 @@ app.get("/health", async (_req, reply) => {
 });
 
 app.post("/projects", { schema: { body: {
-  type: "object", required: ["name", "slug", "repoUrl"],
+  type: "object", required: ["name", "slug"],
   properties: {
     name: { type: "string", minLength: 1 },
     slug: { type: "string", pattern: "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$" },
-    repoUrl: { type: "string", minLength: 1, pattern: "^[^-]" },
+    // Empty for a project deployed by uploading a folder (runix deploy).
+    repoUrl: { type: "string", pattern: "^(?:[^-\\s].*)?$" },
     branch: { type: "string", minLength: 1 },
     ...resourceSchema,
     idleTimeoutSec: idleTimeoutSchema,
@@ -125,7 +128,7 @@ app.post("/projects", { schema: { body: {
     `INSERT INTO projects (name, slug, repo_url, branch, deployment_mode, idle_timeout_sec, memory_limit_mb, cpu_limit, pids_limit)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
      ON CONFLICT (slug) DO NOTHING RETURNING *`,
-    [name, slug, repoUrl, branch ?? "main", deploymentMode ?? "server", idleTimeoutSec ?? 300, memoryLimitMb ?? 256, cpuLimit ?? 0.50, pidsLimit ?? 128]
+    [name, slug, (repoUrl ?? "").trim(), branch ?? "main", deploymentMode ?? "server", idleTimeoutSec ?? 300, memoryLimitMb ?? 256, cpuLimit ?? 0.50, pidsLimit ?? 128]
   );
 
   if (!result.rows[0]) return res.code(409).send({ error: "Slug already in use" });
@@ -184,12 +187,16 @@ app.post<{ Body: { projectId: string } }>("/deployments", { schema: { body: {
   type: "object", required: ["projectId"], properties: { projectId: { type: "string", format: "uuid" } }
 } } }, async (req, res) => {
   const result = await db.query(
-    `INSERT INTO deployments (project_id) SELECT id FROM projects WHERE id = $1
-     RETURNING id, project_id, status, created_at`,
+    // A project without a repository rebuilds the folder it was last deployed from.
+    `INSERT INTO deployments (project_id, source_archive)
+     SELECT p.id, CASE WHEN p.repo_url = '' THEN (SELECT source_archive FROM deployments
+       WHERE project_id = p.id AND source_archive IS NOT NULL ORDER BY created_at DESC LIMIT 1) END
+     FROM projects p WHERE p.id = $1
+     RETURNING id, project_id, status, created_at, source_archive`,
     [req.body.projectId]
   );
-  const deployment = result.rows[0];
-  if (!deployment) return res.code(404).send({ error: "Project not found" });
+  const { source_archive, ...deployment } = result.rows[0] ?? {};
+  if (!deployment.id) return res.code(404).send({ error: "Project not found" });
 
   // If Redis is briefly down the deployment stays queued and the worker re-queues it.
   try {
@@ -245,6 +252,7 @@ app.delete<{ Params: { id: string } }>("/projects/:id", { schema: { params: uuid
   const staticRoot = path.resolve("data", "static");
   const staticDir = path.resolve(staticRoot, removed.slug);
   if (path.dirname(staticDir) === staticRoot) await rm(staticDir, { recursive: true, force: true }).catch(() => {});
+  await rm(path.join(UPLOADS_ROOT, req.params.id), { recursive: true, force: true }).catch(() => {});
   return reply.code(204).send();
 });
 

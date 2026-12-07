@@ -6,7 +6,7 @@
     "build": "tsc -p tsconfig.json && npm run build --workspace @runix/cli && npm run build:web",
     "dev:cli": "npm run dev --workspace @runix/cli --",
     "dev:web": "npm run dev --workspace @runix/web",
-    "build:web": "npm run build --workspace @runix/web",
+    "build:web": "npm run build --workspace @runix/web && npm run pack:web --workspace @runix/cli",
     "dev:api": "npm run dev --workspace @runix/api",
     "dev:worker": "npm run dev --workspace @runix/worker",
     "dev:proxy": "npm run dev --workspace @runix/proxy",
