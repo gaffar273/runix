@@ -15,19 +15,24 @@ function subscribe(listener) {
 function setKey(key) {
   if (key) localStorage.setItem(storageKey, key);
   else localStorage.removeItem(storageKey);
+  me = null;
   window.dispatchEvent(new Event("runix-session"));
 }
 
-export function logout() { setKey(null); }
+export async function logout() {
+  const key = readKey();
+  setKey(null);
+  if (key) await fetch("/api/auth/logout", { method: "POST", headers: { Authorization: "Bearer " + key } }).catch(() => {});
+}
 
 export async function api(path, method = "GET", body, key = readKey()) {
   const response = await fetch("/api" + path, {
     method,
-    headers: { Authorization: "Bearer " + key, ...(body && { "Content-Type": "application/json" }) },
+    headers: { ...(key && { Authorization: "Bearer " + key }), ...(body && { "Content-Type": "application/json" }) },
     body: body ? JSON.stringify(body) : undefined,
     cache: "no-store"
   });
-  if (response.status === 401 && key === readKey()) logout();
+  if (response.status === 401 && key && key === readKey()) setKey(null);
   if (response.status === 204) return;
   const data = await response.json();
   if (!response.ok) throw new Error(data.message || data.error || "Request failed");
@@ -38,28 +43,157 @@ export function runtimeLogsUrl(id) {
   return "/api/deployments/" + encodeURIComponent(id) + "/runtime-logs?" + new URLSearchParams({ token: readKey() });
 }
 
-export function AuthGate({ dashboard: Dashboard }) {
-  const key = useSyncExternalStore(subscribe, readKey);
+// The signed-in account, loaded once per session.
+let me = null;
+export function useMe() {
+  const [value, setValue] = useState(me);
+  useEffect(() => {
+    if (me) return;
+    let current = true;
+    api("/auth/me").then(result => { me = result; if (current) setValue(result); }, () => {});
+    return () => { current = false; };
+  }, []);
+  return value;
+}
+
+function AuthForm({ mode, config, onMode }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  async function login(event) {
+  const setup = mode === "setup";
+  async function submit(event) {
     event.preventDefault();
-    const token = new FormData(event.currentTarget).get("token").trim();
+    const data = Object.fromEntries(new FormData(event.currentTarget));
     setBusy(true);
     setError("");
     try {
-      await api("/api-keys", "GET", undefined, token);
+      if (mode === "key") {
+        const token = data.token.trim();
+        await api("/auth/me", "GET", undefined, token);
+        setKey(token);
+        return;
+      }
+      if (mode !== "login" && data.password !== data.confirm) throw new Error("The passwords do not match");
+      const { token } = await api(mode === "login" ? "/auth/login" : "/auth/signup", "POST", {
+        email: data.email, password: data.password, client: "dashboard",
+        ...(mode !== "login" && { name: data.name }), ...(setup && { setupKey: data.setupKey.trim() }),
+      }, null);
       setKey(token);
     } catch (err) { setError(err.message); }
     finally { setBusy(false); }
   }
-  if (key) return <Dashboard key={key} />;
-  return <main className="login"><h1>Sign in to Runix</h1>
-    <form className="card editor" onSubmit={login}>
-      <label>API key<input autoFocus required type="password" name="token" autoComplete="current-password" /></label>
+  const titles = { login: "Sign in to Runix", signup: "Create your Runix account", setup: "Set up Runix", key: "Sign in with an API key" };
+  return <main className="login"><h1>{titles[mode]}</h1>
+    {setup && <p className="empty">Create the admin account for this server. You need the setup key: <code>RUNIX_API_KEY</code> in
+      the server's <code>.env</code>, also shown in <code>/root/runix-credentials.txt</code>.</p>}
+    <form className="card editor" onSubmit={submit} key={mode}>
+      {mode === "key" ? <label>API key<input autoFocus required type="password" name="token" autoComplete="current-password" /></label> : <>
+        {mode !== "login" && <label>Name<input name="name" autoComplete="name" maxLength={120} placeholder="Ada Lovelace" /></label>}
+        <label>Email<input autoFocus required type="email" name="email" autoComplete="email" maxLength={254} /></label>
+        <label>Password<input required type="password" name="password" minLength={8} maxLength={200}
+          autoComplete={mode === "login" ? "current-password" : "new-password"} /></label>
+        {mode !== "login" && <label>Confirm password<input required type="password" name="confirm" minLength={8} maxLength={200} autoComplete="new-password" /></label>}
+        {setup && <label>Setup key<input required type="password" name="setupKey" autoComplete="off" /></label>}
+      </>}
       {error && <p role="alert">{error}</p>}
-      <button disabled={busy}>Sign in</button>
-    </form></main>;
+      <button disabled={busy}>{mode === "login" || mode === "key" ? "Sign in" : "Create account"}</button>
+    </form>
+    {!setup && <p className="authSwitch">
+      {mode !== "login" && <button className="linkButton" type="button" onClick={() => onMode("login")}>Sign in with email</button>}
+      {mode === "login" && config?.signupOpen && <button className="linkButton" type="button" onClick={() => onMode("signup")}>Create an account</button>}
+      {mode !== "key" && <button className="linkButton" type="button" onClick={() => onMode("key")}>Use an API key</button>}
+    </p>}
+  </main>;
+}
+
+export function AuthGate({ dashboard: Dashboard }) {
+  const key = useSyncExternalStore(subscribe, readKey);
+  const [config, setConfig] = useState(null);
+  const [mode, setMode] = useState("login");
+  useEffect(() => {
+    if (key) return;
+    api("/auth/config", "GET", undefined, null).then(value => {
+      setConfig(value);
+      if (value.needsSetup) setMode("setup");
+    }, () => setConfig({ needsSetup: false, signupOpen: false }));
+  }, [key]);
+  if (key) return <Dashboard key={key} />;
+  if (!config) return <main className="login"><p className="empty">Loading…</p></main>;
+  return <AuthForm mode={mode} config={config} onMode={setMode} />;
+}
+
+export function Account() {
+  const user = useMe();
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  if (!user) return null;
+  async function changePassword(event) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = Object.fromEntries(new FormData(form));
+    setBusy(true);
+    setMessage("");
+    try {
+      if (data.newPassword !== data.confirm) throw new Error("The new passwords do not match");
+      await api("/auth/password", "POST", { currentPassword: data.currentPassword, newPassword: data.newPassword });
+      form.reset();
+      setMessage("Password changed. Other dashboard sessions were signed out.");
+    } catch (err) { setMessage(err.message); }
+    finally { setBusy(false); }
+  }
+  return <section className="card editor">
+    <h2>Account</h2>
+    <dl className="details">
+      <div><dt>Signed in as</dt><dd>{user.root ? "The server key (RUNIX_API_KEY): every project on this server" : <>{user.name && <>{user.name} · </>}{user.email}</>}</dd></div>
+      {!user.root && <div><dt>Role</dt><dd>{user.admin ? "Admin" : "Member"}</dd></div>}
+      {user.limits && <div><dt>Limits</dt><dd>Up to {user.limits.projects} projects, {user.limits.memoryLimitMb} MB memory and {user.limits.cpuLimit} CPU per project</dd></div>}
+    </dl>
+    {!user.root && <details><summary>Change password</summary>
+      <form className="editor nested" onSubmit={changePassword}>
+        <label>Current password<input required type="password" name="currentPassword" autoComplete="current-password" /></label>
+        <label>New password<input required type="password" name="newPassword" minLength={8} maxLength={200} autoComplete="new-password" /></label>
+        <label>Confirm new password<input required type="password" name="confirm" minLength={8} maxLength={200} autoComplete="new-password" /></label>
+        <button disabled={busy}>Change password</button>
+        {message && <p role="status">{message}</p>}
+      </form>
+    </details>}
+  </section>;
+}
+
+export function AdminSettings() {
+  const user = useMe();
+  const [data, setData] = useState(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const isAdmin = user?.admin;
+  useEffect(() => {
+    if (isAdmin) api("/admin/users").then(setData, err => setError(err.message));
+  }, [isAdmin]);
+  if (!isAdmin) return null;
+  async function run(action) {
+    setBusy(true);
+    setError("");
+    try { await action(); setData(await api("/admin/users")); }
+    catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  }
+  return <section className="card editor">
+    <h2>Users</h2>
+    {data && <label className="toggle">
+      <input type="checkbox" checked={data.signupOpen} disabled={busy}
+        onChange={event => run(() => api("/admin/settings", "PATCH", { signupOpen: event.target.checked }))} />
+      Anyone with the link can create an account
+      <small className="empty">Every account can run its own apps on this server. Leave this off unless you trust who signs up.</small>
+    </label>}
+    {error && <p role="alert">{error}</p>}
+    {data?.users.map(item => <div className="repoRow" key={item.id}>
+      <div><strong>{item.name || item.email}</strong> {item.name && <small className="empty">{item.email}</small>}
+        {item.is_admin && <small className="badge">Admin</small>}
+        <div><small className="empty">{item.projects} project{item.projects === 1 ? "" : "s"} · joined {new Date(item.created_at).toLocaleDateString()}</small></div></div>
+      {item.id !== user.id && <button className="quiet" disabled={busy}
+        onClick={() => run(() => api("/admin/users/" + item.id, "PATCH", { admin: !item.is_admin }))}>
+        {item.is_admin ? "Remove admin" : "Make admin"}</button>}
+    </div>)}
+  </section>;
 }
 
 export function KeySettings() {
@@ -95,8 +229,10 @@ export function KeySettings() {
     } catch (err) { setError(err.message); }
     finally { setBusy(false); }
   }
-  return <><h1>Settings</h1><form className="card editor" onSubmit={create}>
-    <h2>API keys</h2><label>Key name<input required maxLength={160} name="name" placeholder="Deployment automation" /></label>
+  return <><form className="card editor" onSubmit={create}>
+    <h2>API keys</h2>
+    <p className="empty">For scripts and CI. <code>runix login</code> creates one for the CLI on its own.</p>
+    <label>Key name<input required maxLength={160} name="name" placeholder="Deployment automation" /></label>
     <button disabled={busy || !keys}>Create key</button>
     {secret && <label>Copy this key now. It is shown once.<input readOnly value={secret} onFocus={event => event.target.select()} /></label>}
   </form>{error && <p role="alert">{error}</p>}

@@ -104,6 +104,10 @@ export function GithubSettings() {
 
   if (error) return <section className="card editor"><h2>GitHub</h2><p role="alert">{error}</p></section>;
   if (!data) return <section className="card editor"><h2>GitHub</h2><p className="empty">Loading…</p></section>;
+  if (!data.app && !data.canManageApp) return <section className="card editor"><h2>GitHub</h2>
+    <p className="empty">GitHub is not set up on this server yet. Ask an admin to create the Runix GitHub App under
+      Settings → GitHub. Until then, public repositories deploy from their URL, and <code>runix deploy</code> works for any folder.</p>
+  </section>;
   if (!data.app) return <form className="card editor" onSubmit={createApp}>
     <h2>GitHub</h2>
     <p className="empty">Create a GitHub App for this Runix server. It lets you pick repositories from a list, deploy
@@ -134,12 +138,12 @@ export function GithubSettings() {
         Sync from GitHub</button>
     </div>
     {message && <p role="alert">{message}</p>}
-    <details className="dangerZone"><summary>Disconnect the GitHub App</summary>
+    {data.canManageApp && <details className="dangerZone"><summary>Disconnect the GitHub App</summary>
       <p className="empty">Runix forgets the app and its accounts. Delete the app on GitHub too, from its settings page.</p>
       <button type="button" className="danger" disabled={busy}
         onClick={() => confirm("Disconnect the GitHub App? Private repositories stop deploying.") && run(() => api("/github/app", "DELETE"))}>
         Disconnect</button>
-    </details>
+    </details>}
   </section>;
 }
 

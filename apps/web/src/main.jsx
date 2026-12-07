@@ -5,7 +5,7 @@ import "@fontsource-variable/geist";
 import "./coolify/theme.css";
 import { copyTextToClipboard } from "./coolify/clipboard.js";
 import "./style.css";
-import { api, AuthGate, KeySettings, logout, runtimeLogsUrl } from "./auth.jsx";
+import { Account, AdminSettings, api, AuthGate, KeySettings, logout, runtimeLogsUrl, useMe } from "./auth.jsx";
 import { GithubReturn, GithubSettings, RepoPicker, slugify } from "./github.jsx";
 
 function ResourceLimitFields({ config, onChange, disabled }) {
@@ -27,7 +27,7 @@ function CliDeploy() {
   const origin = location.origin;
   const commands = [
     `npm install -g ${origin}/runix-cli.tgz`,
-    `runix login --url ${origin} --key <API key from Settings>`,
+    `runix login --url ${origin}`,
     "cd my-project",
     "runix deploy",
   ].join("\n");
@@ -661,6 +661,14 @@ function Sidebar({ projects, project, route, page, detail }) {
   </aside>;
 }
 
+function UserMenu() {
+  const user = useMe();
+  return <>
+    {user && <a className="userBadge" href="#settings" title="Account settings">{user.root ? "Server key" : user.name || user.email}</a>}
+    <button className="quiet" onClick={logout}>Log out</button>
+  </>;
+}
+
 function Dashboard() {
   const [projects, setProjects] = useState(null);
   const [route, setRoute] = useState(location.hash.slice(1));
@@ -707,10 +715,10 @@ function Dashboard() {
         <span aria-hidden="true">{nextTheme === "light" ? "☀" : "☾"}</span>
         {nextTheme === "light" ? "Light mode" : "Dark mode"}
       </button>
-      <button className="quiet" onClick={logout}>Logout / Switch Key</button>
+      <UserMenu />
     </header>
     <main><GithubReturn />{error && <p role="alert">{error} <button onClick={load}>Retry</button></p>}
-      {settings ? <><GithubSettings /><KeySettings /></> : creating ? <CreateProject onCancel={() => { location.hash = "overview"; }} onCreate={async p => { await load(); location.hash = "project/" + p.id; }} /> :
+      {settings ? <><Account /><AdminSettings /><GithubSettings /><KeySettings /></> : creating ? <CreateProject onCancel={() => { location.hash = "overview"; }} onCreate={async p => { await load(); location.hash = "project/" + p.id; }} /> :
         project ? <Project key={project.id} project={project} page={page} detail={detail} refreshProjects={load} /> : projects ? <Workspace projects={projects} deploymentsOnly={deploymentsOnly} /> : !error && <p>Loading projects…</p>}
     </main></div></div>;
 }

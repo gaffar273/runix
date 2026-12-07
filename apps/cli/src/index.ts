@@ -2,7 +2,7 @@
 import { appendFile, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import path from "node:path";
 import { parseArgs, promisify } from "node:util";
 import { createInterface } from "node:readline";
@@ -22,7 +22,7 @@ const run = promisify(execFile);
 const directory = path.join(homedir(), ".runix");
 const configFile = path.join(directory, "config.json");
 const usage = `Usage:
-  runix login --url <runix_url> --key <api_key>
+  runix login [--url <runix_url>] [--email <email>]   (or --key <api_key> for scripts)
   runix deploy [folder] [--name <name>] [--slug <slug>] [--mode server|static|serverless] [--port <port>]
       Uploads the folder (default: the current one) and deploys it. The first deploy creates
       the project and links the folder to it in .runix/project.json.
@@ -68,16 +68,55 @@ async function findApi(base: string) {
   throw new Error(`No Runix server answers at ${base}`);
 }
 
+function ask(question: string, hidden = false): Promise<string> {
+  if (!process.stdin.isTTY) throw new Error("Not a terminal: pass --key <api_key> instead");
+  if (!hidden) {
+    const prompt = createInterface({ input: process.stdin, output: process.stderr });
+    return new Promise(resolve => prompt.question(question, answer => { prompt.close(); resolve(answer.trim()); }));
+  }
+  // Read a password without echoing it.
+  return new Promise((resolve, reject) => {
+    process.stderr.write(question);
+    const stdin = process.stdin;
+    let value = "";
+    stdin.setRawMode(true);
+    stdin.resume();
+    stdin.setEncoding("utf8");
+    const onData = (chunk: string) => {
+      for (const char of chunk) {
+        if (char === "\r" || char === "\n") { done(); return resolve(value); }
+        if (char === "\u0003") { done(); return reject(new Error("Cancelled")); }
+        if (char === "\u007f" || char === "\b") value = value.slice(0, -1);
+        else value += char;
+      }
+    };
+    const done = () => { stdin.off("data", onData); stdin.setRawMode(false); stdin.pause(); process.stderr.write("\n"); };
+    stdin.on("data", onData);
+  });
+}
+
 async function login(args: string[]) {
-  const { values } = parseArgs({ args, options: { url: { type: "string" }, key: { type: "string" } } });
-  if (!values.url || !values.key) throw new Error(usage);
-  const url = new URL(values.url);
+  const { values } = parseArgs({ args, options: { url: { type: "string" }, key: { type: "string" }, email: { type: "string" } } });
+  const url = new URL(values.url || await ask("Runix URL (e.g. https://runix.example.com): "));
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash)
     throw new Error("Use an HTTP(S) URL such as https://runix.example.com");
-  const config = { apiUrl: await findApi(url.href.replace(/\/+$/, "")), apiKey: values.key };
+  const apiUrl = await findApi(url.href.replace(/\/+$/, ""));
+  let apiKey = values.key;
+  if (!apiKey) {
+    const email = values.email || await ask("Email: ");
+    const password = await ask("Password: ", true);
+    const response = await fetch(apiUrl + "/auth/login", {
+      method: "POST", headers: { "Content-Type": "application/json" }, redirect: "error",
+      body: JSON.stringify({ email, password, client: "cli", clientName: "CLI on " + hostname() }),
+    });
+    const result = await response.json().catch(() => ({})) as { token?: string; error?: string; message?: string };
+    if (!response.ok || !result.token) throw new Error(result.error || result.message || `Sign-in failed (HTTP ${response.status})`);
+    apiKey = result.token;
+  }
+  const config = { apiUrl, apiKey };
   await list(config);
   await writePrivate(configFile, config);
-  console.log("Logged in to " + config.apiUrl);
+  console.log("Logged in to " + apiUrl + (values.key ? "" : ". The CLI's key is listed under Settings → API keys, where you can revoke it."));
 }
 
 async function writePrivate(file: string, value: object) {
@@ -281,7 +320,7 @@ async function main() {
   if (!command || command === "--help" || command === "-h" || command === "help") return console.log(usage);
   if (command === "login") return login(args);
   const config: Config = JSON.parse(await readFile(configFile, "utf8").catch(() => {
-    throw new Error("Run runix login --url <runix_url> --key <api_key> first");
+    throw new Error("Run runix login first");
   }));
 
   if (command === "deploy") {
