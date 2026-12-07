@@ -1,0 +1,122 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Type-check, build, migrate, boot
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: runix
+          POSTGRES_PASSWORD: runix_password
+          POSTGRES_DB: runix
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U runix -d runix" --health-interval 5s --health-timeout 3s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      DATABASE_URL: postgresql://runix:runix_password@127.0.0.1:5432/runix
+      REDIS_URL: redis://127.0.0.1:6379
+      RUNIX_API_KEY: ci-root-key
+      RUNIX_BASE_DOMAIN: localhost
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+
+      - name: Type-check
+        run: npx tsc -p tsconfig.json
+
+      - name: Build dashboard and CLI package
+        run: |
+          npm run build --workspace @runix/cli
+          npm run build:web
+          test -s apps/web/dist/index.html
+          test -s apps/web/dist/runix-cli.tgz
+
+      - name: Check shell scripts
+        run: bash -n infra/install.sh
+
+      - name: Migrate a fresh database (twice, to prove migrations are re-runnable)
+        run: |
+          npm run migrate
+          npm run migrate
+
+      - name: Boot the API and call it
+        run: |
+          npx tsx apps/api/src/index.ts > api.log 2>&1 &
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:4000/health && break; sleep 1; done
+          curl -fsS http://127.0.0.1:4000/health
+          curl -fsS http://127.0.0.1:4000/auth/config | grep -q '"needsSetup":true'
+          # Everything else needs a key.
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4000/projects)" = 401
+          curl -fsS -H "Authorization: Bearer $RUNIX_API_KEY" http://127.0.0.1:4000/projects
+      - name: API log
+        if: failure()
+        run: cat api.log || true
+
+  deploy:
+    name: Deploy to the VM
+    needs: check
+    # Runs for pushes to main once the repository variable RUNIX_HOST is set (see infra/cicd.md).
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.RUNIX_HOST != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: production
+      url: https://${{ vars.RUNIX_DOMAIN }}
+    # One deploy at a time; a newer push waits instead of cancelling a half-finished update.
+    concurrency:
+      group: production
+      cancel-in-progress: false
+    steps:
+      - name: Set up SSH
+        env:
+          SSH_KEY: ${{ secrets.RUNIX_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.RUNIX_KNOWN_HOSTS }}
+        run: |
+          test -n "$SSH_KEY" || { echo "::error::Secret RUNIX_SSH_KEY is missing"; exit 1; }
+          test -n "$KNOWN_HOSTS" || { echo "::error::Secret RUNIX_KNOWN_HOSTS is missing"; exit 1; }
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+
+      - name: Update Runix on the VM
+        env:
+          HOST: ${{ vars.RUNIX_HOST }}
+          SSH_USER: ${{ vars.RUNIX_SSH_USER }}
+        run: |
+          # The installer updates in place: it pulls main, installs dependencies, builds,
+          # migrates and restarts the services. Secrets and data on the VM are kept.
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "${SSH_USER:-runix-deploy}@$HOST" \
+            "curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/infra/install.sh | sudo bash -s -- --yes --branch main"
+
+      - name: Check the live site
+        env:
+          DOMAIN: ${{ vars.RUNIX_DOMAIN }}
+        run: |
+          for i in $(seq 1 30); do
+            curl -fsS "https://$DOMAIN/api/health" && exit 0
+            sleep 5
+          done
+          echo "::error::https://$DOMAIN/api/health did not answer 200"
+          exit 1
