@@ -10,6 +10,7 @@
     "dev:api": "npm run dev --workspace @runix/api",
     "dev:worker": "npm run dev --workspace @runix/worker",
     "dev:proxy": "npm run dev --workspace @runix/proxy",
+    "migrate": "tsx --env-file-if-exists=.env packages/db/src/migrate.ts",
     "dev:infra": "docker compose -f infra/docker-compose.yml up -d postgres redis"
   },
   "workspaces": [

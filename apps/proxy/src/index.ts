@@ -1,5 +1,6 @@
 import { serverlessResolver } from "./serverless.js";
 import http from "node:http";
+import net from "node:net";
 import { projectSlug, baseDomain } from "@runix/shared/domain";
 import path from "node:path";
 import { readFile, realpath, stat } from "node:fs/promises";
@@ -9,6 +10,30 @@ import { createRedisClient } from "@runix/queue";
 const PROXY_PORT = Number(process.env.PROXY_PORT) || 8080;
 const CACHE_TTL_SEC = 300;
 const routeKey = (slug: string) => `runix:route:${slug}`;
+
+// Reuse upstream connections instead of opening a TCP connection per request.
+const upstreamAgent = new http.Agent({ keepAlive: true, maxSockets: 512, maxFreeSockets: 64, timeout: 60_000 });
+
+// Hop-by-hop headers describe one connection and must not be forwarded (RFC 9110 §7.6.1).
+const HOP_BY_HOP = new Set(["connection", "keep-alive", "proxy-connection", "proxy-authenticate",
+  "proxy-authorization", "te", "trailer", "upgrade"]);
+
+function forwardedHeaders(req: http.IncomingMessage) {
+  const headers: http.OutgoingHttpHeaders = {};
+  const listed = String(req.headers.connection ?? "").toLowerCase().split(",").map(name => name.trim());
+  for (const [name, value] of Object.entries(req.headers)) {
+    if (value === undefined || HOP_BY_HOP.has(name) || listed.includes(name)) continue;
+    headers[name] = value;
+  }
+  // The proxy only listens on loopback, behind Caddy, which already sets these. Fill them in
+  // for direct local use so apps always see the client address, scheme and original host.
+  const clientIp = req.socket.remoteAddress ?? "";
+  headers["x-forwarded-for"] ??= clientIp;
+  headers["x-forwarded-proto"] ??= "http";
+  headers["x-forwarded-host"] ??= req.headers.host;
+  headers["x-real-ip"] ??= String(headers["x-forwarded-for"]).split(",")[0].trim();
+  return headers;
+}
 
 type RouteTarget =
   | { type: "server"; port: number }
@@ -50,8 +75,9 @@ function withinRoot(root: string, filePath: string): boolean {
 async function readStaticFile(root: string, filePath: string) {
   try {
     const resolved = await realpath(filePath);
-    if (!withinRoot(root, resolved) || !(await stat(resolved)).isFile()) return null;
-    return await readFile(resolved);
+    const info = await stat(resolved);
+    if (!withinRoot(root, resolved) || !info.isFile()) return null;
+    return { content: await readFile(resolved), etag: `W/"${info.size.toString(16)}-${Math.floor(info.mtimeMs).toString(16)}"` };
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT" || code === "ENOTDIR") return null;
@@ -92,14 +118,25 @@ async function serveStatic(staticDir: string, req: http.IncomingMessage, res: ht
   }
 
   for (const candidate of candidates) {
-    const content = await readStaticFile(root, candidate);
-    if (!content) continue;
+    const file = await readStaticFile(root, candidate);
+    if (!file) continue;
     const ext = path.extname(candidate).toLowerCase();
-    res.writeHead(200, {
+    // Bundlers put a content hash in asset names (app.3f9a1c.js): those never change.
+    const fingerprinted = /[.-](?=[a-z0-9_-]*\d)[a-z0-9_-]{8,}\.(?:js|mjs|css|woff2?|png|jpe?g|gif|svg|webp|avif|wasm)$/i.test(candidate)
+      && !candidate.endsWith(".html");
+    const headers = {
       "Content-Type": MIME_TYPES[ext] ?? "application/octet-stream",
-      "Content-Length": content.length,
-    });
-    res.end(req.method === "HEAD" ? undefined : content);
+      "Cache-Control": fingerprinted ? "public, max-age=31536000, immutable" : "public, max-age=0, must-revalidate",
+      ETag: file.etag,
+      "X-Content-Type-Options": "nosniff",
+    };
+    if (req.headers["if-none-match"] === file.etag) {
+      res.writeHead(304, headers);
+      res.end();
+      return;
+    }
+    res.writeHead(200, { ...headers, "Content-Length": file.content.length });
+    res.end(req.method === "HEAD" ? undefined : file.content);
     return;
   }
 
@@ -195,16 +232,19 @@ async function startProxy() {
           port,
           path: req.url,
           method: req.method,
-          headers: {
-            ...req.headers,
-            host: `127.0.0.1:${port}`,
-          },
+          // The original Host is kept, so apps build correct absolute URLs and cookies.
+          headers: forwardedHeaders(req),
+          agent: upstreamAgent,
         },
         (proxyRes) => {
-          res.writeHead(proxyRes.statusCode ?? 502, proxyRes.headers);
+          const headers = { ...proxyRes.headers };
+          for (const name of HOP_BY_HOP) delete headers[name];
+          res.writeHead(proxyRes.statusCode ?? 502, headers);
           proxyRes.pipe(res, { end: true });
         }
       );
+      // The visitor went away: stop the upstream request instead of finishing it for nobody.
+      res.once("close", () => { if (!res.writableFinished) proxyReq.destroy(); });
 
       proxyReq.on("error", async (err) => {
         console.error(`Proxy error for ${slug}:`, err.message);
@@ -224,9 +264,73 @@ async function startProxy() {
     }
   });
 
+  // WebSockets (and other Upgrade requests) are tunnelled as raw TCP once the upstream accepts.
+  server.on("upgrade", async (req: http.IncomingMessage, socket: net.Socket, head: Buffer) => {
+    socket.on("error", () => socket.destroy());
+    const slug = extractSlug(req.headers.host);
+    const reject = (status: string) => {
+      if (socket.writable) socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+    };
+    if (!slug) return reject("400 Bad Request");
+    let target: RouteTarget | null;
+    try {
+      target = await resolveRoute(slug);
+    } catch (error) {
+      console.error("Proxy lookup failed:", (error as Error).message);
+      return reject("500 Internal Server Error");
+    }
+    if (!target) return reject("404 Not Found");
+    if (target.type !== "server") return reject("400 Bad Request");
+
+    const upstream = net.connect(target.port, "127.0.0.1");
+    upstream.setNoDelay(true);
+    socket.setNoDelay(true);
+    upstream.once("connect", () => {
+      const headers = forwardedHeaders(req);
+      // Upgrade needs its Connection/Upgrade headers, which forwardedHeaders strips.
+      headers.connection = "Upgrade";
+      headers.upgrade = req.headers.upgrade;
+      let head_ = `${req.method} ${req.url} HTTP/1.1\r\n`;
+      for (const [name, value] of Object.entries(headers)) {
+        for (const item of Array.isArray(value) ? value : [value]) {
+          if (item !== undefined) head_ += `${name}: ${String(item).replace(/[\r\n]/g, "")}\r\n`;
+        }
+      }
+      upstream.write(head_ + "\r\n");
+      if (head.length) upstream.write(head);
+      upstream.pipe(socket);
+      socket.pipe(upstream);
+    });
+    upstream.once("error", async (error) => {
+      console.error(`WebSocket proxy error for ${slug}:`, error.message);
+      await redis.del(routeKey(slug)).catch(() => {});
+      reject("502 Bad Gateway");
+    });
+    upstream.once("close", () => socket.destroy());
+    socket.once("close", () => upstream.destroy());
+  });
+
+  // Slowloris protection without cutting off long requests that are actively sending.
+  server.headersTimeout = 30_000;
+  server.requestTimeout = 0;
+  server.keepAliveTimeout = 65_000;
+
   server.listen(PROXY_PORT, "127.0.0.1", () => {
     console.log(`Runix Proxy listening for *.${baseDomain} on port ${PROXY_PORT}`);
   });
+
+  for (const signal of ["SIGTERM", "SIGINT"] as const) {
+    process.once(signal, () => {
+      console.log(`${signal} received: draining connections...`);
+      server.close(() => process.exit(0));
+      server.closeIdleConnections();
+      // Long-lived connections (WebSockets, SSE) get a few seconds, then the process exits.
+      setTimeout(() => process.exit(0), 10_000).unref();
+    });
+  }
 }
 
-startProxy().catch(console.error);
+startProxy().catch((error) => {
+  console.error("Proxy failed to start:", error);
+  process.exit(1);
+});

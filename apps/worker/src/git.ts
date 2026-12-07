@@ -5,11 +5,27 @@ import path from "node:path";
 
 const execFileAsync = promisify(execFile);
 
+// Never wait for a username/password prompt: a private repo without credentials fails at once.
+const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "echo", GCM_INTERACTIVE: "never" };
+
+async function git(args: string[], signal?: AbortSignal) {
+  try {
+    return await execFileAsync("git", args, { env: gitEnv, signal, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
+  } catch (error) {
+    if (signal?.aborted) throw signal.reason;
+    // Hide credentials embedded in repository URLs (https://token@host/...).
+    const stderr = String((error as { stderr?: string }).stderr ?? "").trim().replace(/\/\/[^/@\s]+@/g, "//***@");
+    // Report git's own explanation (bad URL, missing branch, auth) rather than the command line.
+    throw new Error(`git ${args[0] === "-C" ? args[2] : args[0]} failed${stderr ? `: ${stderr.split("\n").slice(-3).join(" ")}` : ""}`);
+  }
+}
+
 export async function cloneRepo(
   deploymentId: string,
   repoUrl: string,
   branch: string,
-  commit?: string
+  commit?: string,
+  signal?: AbortSignal
 ) {
   const buildDir = path.join(process.cwd(), "tmp", "builds", deploymentId);
 
@@ -18,17 +34,17 @@ export async function cloneRepo(
 
   try {
     if (commit) {
-      await execFileAsync("git", ["init", buildDir]);
-      await execFileAsync("git", ["-C", buildDir, "remote", "add", "origin", repoUrl]);
-      await execFileAsync("git", ["-C", buildDir, "fetch", "--depth", "1", "origin", commit]);
-      await execFileAsync("git", ["-C", buildDir, "checkout", "--detach", commit]);
+      await git(["init", "--quiet", buildDir], signal);
+      await git(["-C", buildDir, "remote", "add", "origin", repoUrl], signal);
+      await git(["-C", buildDir, "fetch", "--quiet", "--depth", "1", "origin", commit], signal);
+      await git(["-C", buildDir, "checkout", "--quiet", "--detach", commit], signal);
     } else {
-      await execFileAsync("git", ["clone", "--depth", "1", "--branch", branch, "--", repoUrl, buildDir]);
+      await git(["clone", "--quiet", "--depth", "1", "--branch", branch, "--", repoUrl, buildDir], signal);
     }
+    const { stdout } = await git(["-C", buildDir, "rev-parse", "HEAD"], signal);
+    return { buildDir, commitSha: stdout.trim() };
   } catch (error) {
     await rm(buildDir, { recursive: true, force: true });
     throw error;
   }
-
-  return buildDir;
 }
