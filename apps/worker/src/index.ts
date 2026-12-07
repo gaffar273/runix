@@ -1,7 +1,7 @@
 import { rm } from "node:fs/promises";
 import { hostname } from "node:os";
 import { projectUrl } from "@runix/shared/domain";
-import { activateDeployment, db, migrate } from "@runix/db";
+import { activateDeployment, db, githubRepo, migrate, repoToken } from "@runix/db";
 import { createRedisClient, DEPLOY_STREAM, enqueueDeployment, type RedisClient } from "@runix/queue";
 import { cloneRepo } from "./git.js";
 import { buildAndRunContainer } from "./docker.js";
@@ -19,6 +19,18 @@ const HEARTBEAT_MS = 5_000;
 const STALE_BUILD = "2 minutes";
 // A delivered message nobody acknowledged for this long is taken over by another worker.
 const RECLAIM_IDLE_MS = 5 * 60_000;
+
+/** Turns git's bare "Authentication failed" into the step that fixes it. */
+function explainCloneError(error: Error, repoUrl: string, usedToken: boolean) {
+  if (!/authentication failed|could not read username|repository not found|terminal prompts disabled/i.test(error.message)) return error;
+  const name = githubRepo(repoUrl);
+  const hint = !name
+    ? "The repository is private or does not exist. Add credentials to the repository URL."
+    : usedToken
+      ? `The Runix GitHub App cannot see ${name}. On GitHub, give the app access to this repository (Settings → GitHub → Manage).`
+      : `${name} is private or does not exist. Connect GitHub under Settings → GitHub and give Runix access to it.`;
+  return new Error(`${error.message}\n${hint}`);
+}
 
 class Shutdown extends Error { constructor() { super("Worker is shutting down"); } }
 class Cancelled extends Error { constructor() { super("Deployment cancelled"); } }
@@ -118,7 +130,13 @@ async function processMessage(redis: RedisClient, messageId: string, deploymentI
     console.log("Building deployment:", deploymentId);
 
     appendLog(`Cloning ${project.repo_url} (${project.commit_sha?.slice(0, 7) ?? project.branch})...\n`);
-    const checkout = await cloneRepo(deploymentId, project.repo_url, project.branch, project.commit_sha, controller.signal);
+    const token = await repoToken(project.repo_url).catch(error => {
+      appendLog(`Could not get GitHub access (${error.message}); trying without it\n`);
+      return null;
+    });
+    if (token) appendLog("Using the Runix GitHub App for access\n");
+    const checkout = await cloneRepo(deploymentId, project.repo_url, project.branch, project.commit_sha, controller.signal, token)
+      .catch(error => { throw explainCloneError(error, project.repo_url, Boolean(token)); });
     buildDir = checkout.buildDir;
     appendLog(`Checked out commit ${checkout.commitSha.slice(0, 7)}\n`);
     await db.query("UPDATE deployments SET commit_sha = COALESCE(commit_sha, $2) WHERE id = $1", [deploymentId, checkout.commitSha]);

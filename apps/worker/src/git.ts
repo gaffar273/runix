@@ -8,9 +8,9 @@ const execFileAsync = promisify(execFile);
 // Never wait for a username/password prompt: a private repo without credentials fails at once.
 const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "echo", GCM_INTERACTIVE: "never" };
 
-async function git(args: string[], signal?: AbortSignal) {
+async function git(args: string[], signal?: AbortSignal, env: NodeJS.ProcessEnv = gitEnv) {
   try {
-    return await execFileAsync("git", args, { env: gitEnv, signal, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
+    return await execFileAsync("git", args, { env, signal, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
   } catch (error) {
     if (signal?.aborted) throw signal.reason;
     // Hide credentials embedded in repository URLs (https://token@host/...).
@@ -29,8 +29,15 @@ export async function cloneRepo(
   repoUrl: string,
   branch: string,
   commit?: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  token?: string | null
 ) {
+  // A GitHub token travels as an HTTP header set through the environment: it never appears in
+  // the command line, the remote URL or the checkout's .git/config.
+  const env = token ? {
+    ...gitEnv, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
+    GIT_CONFIG_VALUE_0: "Authorization: Basic " + Buffer.from("x-access-token:" + token).toString("base64"),
+  } : gitEnv;
   const buildDir = path.join(process.cwd(), "tmp", "builds", deploymentId);
 
   await rm(buildDir, { recursive: true, force: true });
@@ -40,10 +47,10 @@ export async function cloneRepo(
     if (commit) {
       await git(["init", "--quiet", buildDir], signal);
       await git(["-C", buildDir, "remote", "add", "origin", repoUrl], signal);
-      await git(["-C", buildDir, "fetch", "--quiet", "--depth", "1", "origin", commit], signal);
+      await git(["-C", buildDir, "fetch", "--quiet", "--depth", "1", "origin", commit], signal, env);
       await git(["-C", buildDir, "checkout", "--quiet", "--detach", commit], signal);
     } else {
-      await git(["clone", "--quiet", "--depth", "1", "--branch", branch, "--", repoUrl, buildDir], signal);
+      await git(["clone", "--quiet", "--depth", "1", "--branch", branch, "--", repoUrl, buildDir], signal, env);
     }
     const { stdout } = await git(["-C", buildDir, "rev-parse", "HEAD"], signal);
     return { buildDir, commitSha: stdout.trim() };
