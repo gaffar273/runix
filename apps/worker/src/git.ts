@@ -16,7 +16,11 @@ async function git(args: string[], signal?: AbortSignal) {
     // Hide credentials embedded in repository URLs (https://token@host/...).
     const stderr = String((error as { stderr?: string }).stderr ?? "").trim().replace(/\/\/[^/@\s]+@/g, "//***@");
     // Report git's own explanation (bad URL, missing branch, auth) rather than the command line.
-    throw new Error(`git ${args[0] === "-C" ? args[2] : args[0]} failed${stderr ? `: ${stderr.split("\n").slice(-3).join(" ")}` : ""}`);
+    // "fatal:" lines carry the cause; the lines after them are generic advice.
+    const lines = stderr.split("\n").map(line => line.trim()).filter(Boolean);
+    const causes = lines.filter(line => /^(fatal|error):/i.test(line));
+    const detail = (causes.length ? causes : lines.slice(-3)).join(" ");
+    throw new Error(`git ${args[0] === "-C" ? args[2] : args[0]} failed${detail ? `: ${detail}` : ""}`);
   }
 }
 

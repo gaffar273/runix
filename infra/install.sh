@@ -168,7 +168,6 @@ else
 fi
 
 step "Writing configuration"
-generated_password=""
 if [ ! -f "$DIR/.env" ]; then
   pg_password=$(random_hex 24)
   umask 077
@@ -195,12 +194,16 @@ WEBHOOK_SECRET="$(env_value GITHUB_WEBHOOK_SECRET)"
 # The dashboard password only changes on first install or when one is given explicitly.
 # The bcrypt hash ($2a$14$...) is kept out of env files: shells and systemd expand "$".
 HASH_FILE=/etc/caddy/runix-admin.hash
+# A generated password is saved before anything else can fail, so a failed run never loses it.
+PASSWORD_FILE=/root/.runix-admin-password
 if [ -n "$ADMIN_PASSWORD" ] || [ ! -s "$HASH_FILE" ]; then
+  umask 077
   if [ -z "$ADMIN_PASSWORD" ]; then
     ADMIN_PASSWORD=$(openssl rand -base64 18 | tr -d '/+=' | cut -c1-20)
-    generated_password=$ADMIN_PASSWORD
+    printf '%s\n' "$ADMIN_PASSWORD" > "$PASSWORD_FILE"
+  else
+    rm -f "$PASSWORD_FILE"   # the operator chose this one and knows it
   fi
-  umask 077
   caddy hash-password --plaintext "$ADMIN_PASSWORD" > "$HASH_FILE"
   umask 022
 fi
@@ -274,27 +277,25 @@ fi
 dns_ip=$(getent ahostsv4 "$DOMAIN" 2>/dev/null | awk 'NR==1 {print $1}' || true)
 wild_ip=$(getent ahostsv4 "runix-dns-check.$DOMAIN" 2>/dev/null | awk 'NR==1 {print $1}' || true)
 
+stored_password=$(cat "$PASSWORD_FILE" 2>/dev/null || true)
+umask 077
 {
   echo "Runix credentials ($(date -u +%Y-%m-%dT%H:%M:%SZ))"
   echo "Dashboard:       https://$DOMAIN  (user: admin)"
-  [ -n "$generated_password" ] && echo "Admin password:  $generated_password"
+  if [ -n "$stored_password" ]; then echo "Admin password:  $stored_password"; else echo "Admin password:  (set with --admin-password)"; fi
   echo "API key:         $API_KEY"
   echo "Webhook URL:     https://$DOMAIN/webhooks/github"
   echo "Webhook secret:  $WEBHOOK_SECRET"
-} > "$CREDENTIALS.new"
-if [ -z "$generated_password" ] && [ -f "$CREDENTIALS" ]; then
-  # Keep the password line written on first install.
-  grep '^Admin password:' "$CREDENTIALS" >> "$CREDENTIALS.new" || true
-fi
-mv "$CREDENTIALS.new" "$CREDENTIALS"
+} > "$CREDENTIALS"
+umask 022
 chmod 600 "$CREDENTIALS"
 
 printf '\n%s%sRunix is installed.%s\n\n' "$bold" "$green" "$reset"
 cat <<EOF
   Dashboard     https://$DOMAIN
-  Sign in       user "admin" with ${generated_password:+password ${bold}$generated_password${reset}}${generated_password:-your existing password}, then the API key below
+  Sign in       user "admin", password ${stored_password:+${bold}$stored_password${reset}}${stored_password:-(the one you set)}, then the API key below
   API key       $API_KEY
-  Saved to      $CREDENTIALS (root only)
+  Saved to      $CREDENTIALS (root only, with the webhook secret)
 
   DNS records (at your DNS provider, pointing to this VM's public IP):
       A   $DOMAIN
@@ -307,7 +308,9 @@ cat <<EOF
   Cloud firewall: allow inbound TCP 80 and 443 (AWS security group, GCP firewall rule,
   Azure NSG, ...). Keep every other port closed; Runix listens on localhost only.
 
-  GitHub pushes: add the webhook URL and secret above in the repository settings.
+  GitHub pushes: in each repository's Settings > Webhooks, add https://$DOMAIN/webhooks/github
+                 (content type application/json, push events) with the webhook secret
+                 from $CREDENTIALS.
   Logs:          journalctl -u runix@api -u runix@worker -u runix@proxy -u caddy -f
   Update:        run this installer again.
 EOF
