@@ -290,10 +290,11 @@ umask 077
 umask 022
 chmod 600 "$CREDENTIALS"
 
+if [ -n "$stored_password" ]; then shown_password="${bold}${stored_password}${reset}"; else shown_password="(the one you set)"; fi
 printf '\n%s%sRunix is installed.%s\n\n' "$bold" "$green" "$reset"
 cat <<EOF
   Dashboard     https://$DOMAIN
-  Sign in       user "admin", password ${stored_password:+${bold}$stored_password${reset}}${stored_password:-(the one you set)}, then the API key below
+  Sign in       user "admin", password $shown_password, then the API key below
   API key       $API_KEY
   Saved to      $CREDENTIALS (root only, with the webhook secret)
 
