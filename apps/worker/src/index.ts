@@ -95,7 +95,7 @@ async function processMessage(redis: RedisClient, messageId: string, deploymentI
 
   try {
     const { rows: [project] } = await db.query(
-      `SELECT d.id, d.project_id, d.commit_sha, d.status, d.source_archive,
+      `SELECT d.id, d.project_id, d.commit_sha, d.status, d.source_archive, p.user_id,
               p.slug, p.repo_url, p.branch, p.deployment_mode, p.container_port, p.health_check_path,
               p.env_vars, p.memory_limit_mb, p.cpu_limit, p.pids_limit
        FROM deployments d JOIN projects p ON d.project_id = p.id
@@ -147,7 +147,7 @@ async function processMessage(redis: RedisClient, messageId: string, deploymentI
     } else {
       if (!project.repo_url) throw new Error("This project has no repository and no upload. Deploy it with runix deploy.");
       appendLog(`Cloning ${project.repo_url} (${project.commit_sha?.slice(0, 7) ?? project.branch})...\n`);
-      const token = await repoToken(project.repo_url).catch(error => {
+      const token = await repoToken(project.repo_url, project.user_id).catch(error => {
         appendLog(`Could not get GitHub access (${error.message}); trying without it\n`);
         return null;
       });

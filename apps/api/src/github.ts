@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { appJwt, db, getGithubApp, github, GithubError, githubRepo, installationToken, saveGithubApp } from "@runix/db";
 import { enqueueDeployment, createRedisClient } from "@runix/queue";
+import { requireAdmin, type Caller } from "./auth.js";
 
 type Push = {
   ref?: string;
@@ -18,12 +19,27 @@ function signedBy(secret: string | undefined, body: Buffer, signature: unknown) 
   return timingSafeEqual(createHmac("sha256", secret).update(body).digest(), Buffer.from(signature.slice(7), "hex"));
 }
 
-async function saveInstallation(installation: Installation) {
+async function saveInstallation(installation: Installation, userId: string | null) {
   if (!installation.account) return;
   await db.query(
     `INSERT INTO github_installations (id, account_login, account_type) VALUES ($1, $2, $3)
      ON CONFLICT (id) DO UPDATE SET account_login = EXCLUDED.account_login, account_type = EXCLUDED.account_type`,
     [installation.id, installation.account.login, installation.account.type]);
+  if (userId) {
+    await db.query("INSERT INTO github_installation_users (installation_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+      [installation.id, userId]);
+  }
+}
+
+/** The installations a caller may deploy from: the ones they proved access to (the root key: all). */
+async function installationsOf(caller: Caller) {
+  const { rows } = caller.root
+    ? await db.query("SELECT id, account_login, account_type, created_at FROM github_installations ORDER BY lower(account_login)")
+    : await db.query(
+        `SELECT i.id, i.account_login, i.account_type, i.created_at FROM github_installations i
+         JOIN github_installation_users u ON u.installation_id = i.id WHERE u.user_id = $1 ORDER BY lower(i.account_login)`,
+        [caller.id]);
+  return rows;
 }
 
 export function registerGithub(app: FastifyInstance, redis: ReturnType<typeof createRedisClient>) {
@@ -86,13 +102,13 @@ export function registerGithub(app: FastifyInstance, redis: ReturnType<typeof cr
   });
 
   /** The GitHub App and the accounts that installed it. */
-  app.get("/github", async (_req, reply) => {
+  app.get("/github", async (req, reply) => {
     reply.header("Cache-Control", "no-store");
     const githubApp = await getGithubApp();
-    if (!githubApp) return { app: null, installations: [] };
-    const { rows } = await db.query(
-      "SELECT id, account_login, account_type, created_at FROM github_installations ORDER BY lower(account_login)");
+    if (!githubApp) return { app: null, installations: [], canManageApp: req.caller.admin };
+    const rows = await installationsOf(req.caller);
     return {
+      canManageApp: req.caller.admin,
       app: { name: githubApp.name, slug: githubApp.slug, htmlUrl: githubApp.htmlUrl, clientId: githubApp.clientId },
       installations: rows.map(row => ({
         ...row,
@@ -107,6 +123,7 @@ export function registerGithub(app: FastifyInstance, redis: ReturnType<typeof cr
   app.post<{ Body: { code: string } }>("/github/app", {
     schema: { body: { type: "object", required: ["code"], properties: { code: { type: "string", pattern: "^[\\w-]{1,200}$" } } } }
   }, async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
     if (await getGithubApp()) return reply.code(409).send({ error: "A GitHub App is already connected. Remove it first." });
     const created = await github(`/app-manifests/${req.body.code}/conversions`, { method: "POST" });
     await saveGithubApp({
@@ -118,7 +135,8 @@ export function registerGithub(app: FastifyInstance, redis: ReturnType<typeof cr
   });
 
   /** Forgets the GitHub App. Delete it on GitHub as well (its settings page) to revoke it there. */
-  app.delete("/github/app", async (_req, reply) => {
+  app.delete("/github/app", async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
     await saveGithubApp(null);
     return reply.code(204).send();
   });
@@ -149,14 +167,17 @@ export function registerGithub(app: FastifyInstance, redis: ReturnType<typeof cr
       installations.push(...result.installations);
       if (result.installations.length < 100) break;
     }
-    for (const installation of installations) await saveInstallation(installation);
+    for (const installation of installations) await saveInstallation(installation, req.caller.id);
     return { installations: installations.length };
   });
 
   app.delete<{ Params: { id: string } }>("/github/installations/:id", {
     schema: { params: { type: "object", properties: { id: { type: "string", pattern: "^\\d{1,19}$" } } } }
   }, async (req, reply) => {
-    const removed = await db.query("DELETE FROM github_installations WHERE id = $1", [req.params.id]);
+    // An account only drops its own link; the root key forgets the installation for everyone.
+    const removed = req.caller.root
+      ? await db.query("DELETE FROM github_installations WHERE id = $1", [req.params.id])
+      : await db.query("DELETE FROM github_installation_users WHERE installation_id = $1 AND user_id = $2", [req.params.id, req.caller.id]);
     return reply.code(removed.rowCount ? 204 : 404).send();
   });
 
@@ -164,7 +185,7 @@ export function registerGithub(app: FastifyInstance, redis: ReturnType<typeof cr
   app.get("/github/repos", async (req, reply) => {
     reply.header("Cache-Control", "no-store");
     if (!await getGithubApp()) return [];
-    const { rows } = await db.query("SELECT id, account_login FROM github_installations");
+    const rows = await installationsOf(req.caller);
     const repos: (Repo & { installation_id: number })[] = [];
     await Promise.all(rows.map(async ({ id, account_login }) => {
       try {

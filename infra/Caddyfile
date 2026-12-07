@@ -49,10 +49,8 @@ http://127.0.0.1:4081 {
 	handle_path /api/* {
 		reverse_proxy 127.0.0.1:4000
 	}
+	# The dashboard is public files; every API call needs a signed-in account or an API key.
 	handle {
-		basic_auth {
-			admin {$RUNIX_ADMIN_HASH}
-		}
 		root * /srv/runix/apps/web/dist
 		file_server
 	}

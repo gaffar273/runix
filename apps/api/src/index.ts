@@ -1,6 +1,6 @@
 import { registerMetrics } from "./metrics.js";
 import { registerRuntimeLogs } from "./runtime-logs.js";
-import { registerAuth } from "./auth.js";
+import { canAccessProject, checkUserLimits, ownedBy, registerAuth, USER_LIMITS } from "./auth.js";
 import fastify, { type FastifyError } from "fastify";
 import path from "node:path";
 import { rm } from "node:fs/promises";
@@ -29,7 +29,7 @@ registerAuth(app);
 registerGithub(app, redis);
 registerRuntimeLogs(app);
 registerMetrics(app, redis);
-registerUploads(app, redis, async () => true);
+registerUploads(app, redis, (req, projectId) => canAccessProject(req.caller, projectId));
 
 app.setErrorHandler((error: FastifyError, req, reply) => {
   if (error instanceof DeploymentError) return reply.code(error.statusCode).send({ error: error.message });
@@ -66,20 +66,24 @@ app.get<{ Querystring: { domain?: string } }>("/internal/tls", async (req, reply
   return reply.code(result.rowCount ? 200 : 403).send();
 });
 
-app.get("/projects", async () => {
+app.get("/projects", async (req) => {
+  const params: unknown[] = [];
   const result = await db.query(
     `SELECT p.id, p.name, p.slug, p.branch, p.repo_url, p.deployment_mode, p.active_deployment_id,
             d.status AS active_status
-     FROM projects p LEFT JOIN deployments d ON d.id = p.active_deployment_id ORDER BY p.created_at DESC`
+     FROM projects p LEFT JOIN deployments d ON d.id = p.active_deployment_id
+     WHERE ${ownedBy(req.caller, "p", params)} ORDER BY p.created_at DESC`, params
   );
   return result.rows.map(project => ({ ...project, url: projectUrl(project.slug) }));
 });
 
-app.get("/deployments", async () => {
+app.get("/deployments", async (req) => {
+  const params: unknown[] = [];
   const result = await db.query(
     `SELECT d.id, d.project_id, d.status, d.commit_sha, d.created_at, p.name AS project_name
      FROM deployments d JOIN projects p ON p.id = d.project_id
-     ORDER BY d.created_at DESC, d.id DESC LIMIT 50`
+     WHERE ${ownedBy(req.caller, "p", params)}
+     ORDER BY d.created_at DESC, d.id DESC LIMIT 50`, params
   );
   return result.rows;
 });
@@ -123,12 +127,21 @@ app.post("/projects", { schema: { body: {
   }
 } } }, async (req, res) => {
   const { name, slug, repoUrl, branch, deploymentMode, idleTimeoutSec, memoryLimitMb, cpuLimit, pidsLimit } = req.body as any;
+  const limitError = checkUserLimits(req.caller, { memoryLimitMb, cpuLimit });
+  if (limitError) return res.code(403).send({ error: limitError });
+  if (!req.caller.admin) {
+    const { rows: [{ count }] } = await db.query("SELECT COUNT(*)::int AS count FROM projects WHERE user_id = $1", [req.caller.id]);
+    if (count >= USER_LIMITS.projects) {
+      return res.code(403).send({ error: `Accounts can have up to ${USER_LIMITS.projects} projects. Delete one or ask an admin.` });
+    }
+  }
 
   const result = await db.query(
-    `INSERT INTO projects (name, slug, repo_url, branch, deployment_mode, idle_timeout_sec, memory_limit_mb, cpu_limit, pids_limit)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+    `INSERT INTO projects (name, slug, repo_url, branch, deployment_mode, idle_timeout_sec, memory_limit_mb, cpu_limit, pids_limit, user_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
      ON CONFLICT (slug) DO NOTHING RETURNING *`,
-    [name, slug, (repoUrl ?? "").trim(), branch ?? "main", deploymentMode ?? "server", idleTimeoutSec ?? 300, memoryLimitMb ?? 256, cpuLimit ?? 0.50, pidsLimit ?? 128]
+    [name, slug, (repoUrl ?? "").trim(), branch ?? "main", deploymentMode ?? "server", idleTimeoutSec ?? 300, memoryLimitMb ?? 256, cpuLimit ?? 0.50, pidsLimit ?? 128,
+      req.caller.id]
   );
 
   if (!result.rows[0]) return res.code(409).send({ error: "Slug already in use" });
@@ -161,6 +174,8 @@ app.patch<{
 }, async (req, reply) => {
   const { id } = req.params;
   const { containerPort, envVars, idleTimeoutSec, memoryLimitMb, cpuLimit, pidsLimit, healthCheckPath } = req.body;
+  const limitError = checkUserLimits(req.caller, { memoryLimitMb, cpuLimit });
+  if (limitError) return reply.code(403).send({ error: limitError });
 
   const res = await db.query(
     `UPDATE projects
@@ -186,6 +201,7 @@ app.patch<{
 app.post<{ Body: { projectId: string } }>("/deployments", { schema: { body: {
   type: "object", required: ["projectId"], properties: { projectId: { type: "string", format: "uuid" } }
 } } }, async (req, res) => {
+  if (!await canAccessProject(req.caller, req.body.projectId)) return res.code(404).send({ error: "Project not found" });
   const result = await db.query(
     // A project without a repository rebuilds the folder it was last deployed from.
     `INSERT INTO deployments (project_id, source_archive)

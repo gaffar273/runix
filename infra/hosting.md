@@ -24,7 +24,7 @@ On a fresh Ubuntu (22.04+) or Debian (12+) VM, point DNS at it first (see below)
 curl -fsSL https://raw.githubusercontent.com/gaffar273/runix/main/infra/install.sh | sudo bash -s -- --domain runix.example.com
 ```
 
-The installer sets up Docker, Node.js, Caddy, Postgres and Redis, a `runix` service user, the systemd services, HTTPS, generated secrets (`/srv/runix/.env`) and a dashboard password. On VMs with less than 2.5 GB of memory it adds a 2 GB swap file (`--no-swap` skips that). At the end it prints the dashboard URL, the admin password and the API key, and saves them to `/root/runix-credentials.txt`. Run the same command again to update Runix: secrets, data and the password are kept. `--help` lists the options, such as `--branch` and `--admin-password`.
+The installer sets up Docker, Node.js, Caddy, Postgres and Redis, a `runix` service user, the systemd services, HTTPS, and generated secrets (`/srv/runix/.env`). On VMs with less than 2.5 GB of memory it adds a 2 GB swap file (`--no-swap` skips that). At the end it prints the dashboard URL and the setup key, and saves them to `/root/runix-credentials.txt`. Open the dashboard and create the admin account with that key (see Accounts below). Run the same command again to update Runix: secrets, data and accounts are kept. `--help` lists the options, such as `--branch`.
 
 The rest of this section describes the same setup by hand.
 
@@ -52,14 +52,35 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now runix@api runix@worker runix@proxy
 ```
 
-5. Generate the dashboard password hash interactively with `caddy hash-password`. Put `RUNIX_ADMIN_HASH` (the full hash), `RUNIX_BASE_DOMAIN` and `RUNIX_API_KEY` in a root-owned mode-600 file at `/etc/caddy/runix.env`. Set the same bootstrap key in `/srv/runix/.env`. Caddy uses the key for its loopback TLS approval check. Give the Caddy service access via `sudo systemctl edit caddy`:
+5. Put `RUNIX_BASE_DOMAIN` and `RUNIX_API_KEY` in a root-owned mode-600 file at `/etc/caddy/runix.env`. Set the same bootstrap key in `/srv/runix/.env`. Caddy uses the key for its loopback TLS approval check. Give the Caddy service access via `sudo systemctl edit caddy`:
 
 ```ini
 [Service]
 EnvironmentFile=/etc/caddy/runix.env
 ```
 
-6. Allow the Caddy service to traverse the checkout path and read `apps/web/dist`. Run `sudo systemctl restart caddy`, then open the HTTPS base domain and sign in as `admin`. Caddy obtains the base certificate automatically. For project hosts, Caddy checks the slug against the API before obtaining a certificate on first access. Wildcard DNS covers newly created projects with no DNS changes per project. Certificates are issued per hostname.
+6. Allow the Caddy service to traverse the checkout path and read `apps/web/dist`. Run `sudo systemctl restart caddy`, then open the HTTPS base domain and create the admin account with the setup key (`RUNIX_API_KEY`). Caddy obtains the base certificate automatically. For project hosts, Caddy checks the slug against the API before obtaining a certificate on first access. Wildcard DNS covers newly created projects with no DNS changes per project. Certificates are issued per hostname.
+
+## Accounts
+
+The first visit to the dashboard asks for the admin account and the setup key (`RUNIX_API_KEY` from `/srv/runix/.env`, also in `/root/runix-credentials.txt`), so nobody else can claim a fresh server. Projects, API keys and GitHub connections made before accounts existed move to that admin.
+
+Each account sees and changes only its own projects, deployments, logs, domains and API keys. Admins also see Settings → Users, where they make other accounts admins and turn sign-ups on or off. Sign-ups are off by default: with them on, anyone with the link can create an account and run code on the server. Accounts that are not admins get at most 10 projects with up to 1 GB of memory and 1 CPU each (`RUNIX_USER_MAX_PROJECTS`, `RUNIX_USER_MAX_MEMORY_MB`, `RUNIX_USER_MAX_CPU`). Apps run in Docker containers with those limits, but containers share the server's kernel: give accounts only to people you would let run programs on it.
+
+`RUNIX_API_KEY` stays a root key: it sees every project, and Caddy uses it for its certificate check. Keep it secret.
+
+## Deploying from a computer (CLI)
+
+Anyone with an account can deploy a folder without Git:
+
+```sh
+npm install -g https://<base-domain>/runix-cli.tgz   # needs Node.js 20+
+runix login --url https://<base-domain>              # asks for email and password
+cd my-project
+runix deploy
+```
+
+The first `runix deploy` creates the project (named after the folder; static for a front-end build or plain HTML, server otherwise; `--mode`, `--name`, `--slug` and `--port` override that) and writes `.runix/project.json`, so later runs update the same project. In a Git checkout it uploads what Git would track, following `.gitignore`; otherwise it skips `node_modules`, `.git` and `.env*.local`. Uploads are limited to 100 MB compressed (`RUNIX_UPLOAD_MAX_MB`). The dashboard's Deploy button rebuilds the last upload. `runix --help` lists the other commands (`projects`, `logs`, `redeploy`, `rollback`, `metrics`, `link`).
 
 ## Cloud VMs (AWS, GCP, Azure, DigitalOcean, Hetzner, ...)
 
@@ -78,9 +99,15 @@ EnvironmentFile=/etc/caddy/runix.env
 - **Traffic.** WebSockets and server-sent events work. Apps see the original `Host` and the visitor's address in `X-Forwarded-For` / `X-Real-IP`.
 - **Health.** `GET /api/health` returns 200 when Postgres and Redis are reachable and 503 otherwise. Point an uptime monitor at it.
 
-## GitHub push deployments
+## GitHub: private repositories and push deployments
 
-In each repository's Settings → Webhooks, add `https://<base-domain>/webhooks/github`. Choose `application/json`, enter the same `GITHUB_WEBHOOK_SECRET`, enable SSL verification, and select push events. Restart the API after changing its secret. Use this instance-wide secret only with repositories administered by the trusted platform operator.
+An admin opens Settings → GitHub and clicks **Create GitHub App** (optionally for an organization). GitHub shows the app it is about to create; confirm it, and Runix stores its credentials. Then each account clicks **Add GitHub account or organization**, picks the repositories Runix may read, and comes back signed in. From then on New project lists those repositories, private ones included, and every push to a project's branch deploys it: the app delivers pushes itself, so no webhook is set up per repository. Runix clones with a one-hour installation token sent as an HTTP header; it is never stored in a URL or on disk.
+
+GitHub must reach `https://<base-domain>/webhooks/github` for pushes to arrive. An account can only use installations it proved access to by signing in with GitHub. To add or remove repositories later, use **Choose repositories** next to the account. If you installed the app on GitHub directly, **Sync from GitHub** links it.
+
+### Without the GitHub App
+
+Public repositories deploy from their URL with no setup. For push deployments without the app, in each repository's Settings → Webhooks, add `https://<base-domain>/webhooks/github`. Choose `application/json`, enter the same `GITHUB_WEBHOOK_SECRET`, enable SSL verification, and select push events. Restart the API after changing its secret. Use this instance-wide secret only with repositories administered by the trusted platform operator.
 
 Push a commit to the configured branch. The dashboard shows the commit ID and build logs. Multiple projects can track the same repo and branch. Redelivering a GitHub delivery reuses its existing deployment per project. For a failed delivery (for example while Redis was unavailable), use GitHub's Redeliver action. Manual Deploy builds the current branch head.
 
