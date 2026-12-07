@@ -7,7 +7,7 @@ import { cloneRepo } from "./git.js";
 import { extractUpload } from "./archive.js";
 import path from "node:path";
 import { buildAndRunContainer } from "./docker.js";
-import { buildStaticSite } from "./static.js";
+import { buildStaticSite, isPlainStaticSite } from "./static.js";
 import { startIdleReaper } from "./reaper.js";
 import { pruneProjectArtifacts, startJanitor } from "./janitor.js";
 
@@ -161,6 +161,13 @@ async function processMessage(redis: RedisClient, messageId: string, deploymentI
 
     const envVars = project.env_vars ?? {};
     const options = { envVars, onLog: appendLog, signal: controller.signal };
+    if (project.deployment_mode !== "static" && await isPlainStaticSite(buildDir)) {
+      // Activation, routing and rollback all read the project's mode, so the switch is saved.
+      await db.query("UPDATE projects SET deployment_mode = 'static' WHERE id = $1", [project.project_id]);
+      appendLog(`\nNo Dockerfile or package.json, but an index.html: this is a static site. ` +
+        `Switched the project from ${project.deployment_mode} to static mode.\n`);
+      project.deployment_mode = "static";
+    }
     const deployed = project.deployment_mode === "static"
       ? { type: "static" as const, ...await buildStaticSite(project.slug, deploymentId, buildDir, options) }
       : {

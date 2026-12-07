@@ -28,6 +28,18 @@ async function findSiteRoot(dir: string, candidates: string[]) {
 }
 
 /**
+ * True for a plain HTML site: no Dockerfile, no package.json, and an index.html at the
+ * repository root or in one of the usual output folders. Such a repository cannot run as a
+ * server, but publishes as a static site without a build.
+ */
+export async function isPlainStaticSite(dir: string) {
+  const absDir = path.resolve(dir);
+  if (await statIfExists(path.join(absDir, "Dockerfile"))) return false;
+  if (await statIfExists(path.join(absDir, "package.json"))) return false;
+  return Boolean(await findSiteRoot(absDir, [...OUTPUT_DIRS, "."]));
+}
+
+/**
  * Runs the build inside an image (not a bind mount), so the build runs unprivileged, reuses
  * Docker's dependency cache, and never leaves root-owned files the worker cannot delete.
  * The build output is then copied out of a stopped container.
