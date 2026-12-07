@@ -107,8 +107,12 @@ jobs:
         run: |
           # The installer updates in place: it pulls main, installs dependencies, builds,
           # migrates and restarts the services. Secrets and data on the VM are kept.
+          # Its summary prints the setup key (64 hex characters) and this log can be public,
+          # so long hex strings and Runix keys are masked before anything reaches the log.
+          set -o pipefail
           ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "${SSH_USER:-runix-deploy}@$HOST" \
-            "curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/infra/install.sh | sudo bash -s -- --yes --branch main"
+            "curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/infra/install.sh | sudo bash -s -- --yes --branch main" 2>&1 \
+            | sed -u -E 's/[A-Fa-f0-9]{32,}/[hidden]/g; s/runix_[A-Za-z0-9_-]{20,}/[hidden]/g'
 
       - name: Check the live site
         env:

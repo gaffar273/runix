@@ -66,7 +66,8 @@ ssh-keyscan -t ed25519 <server-ip> | gh secret set RUNIX_KNOWN_HOSTS --env produ
 Then delete the local private key file, or keep it in a password manager.
 
 **4. Push to `main`** (or Actions → CI/CD → Run workflow). The deploy job's log shows the
-installer's output.
+installer's output with keys masked as `[hidden]`, since the log of a public repository is public.
+Read the setup key on the server instead: `sudo cat /root/runix-credentials.txt`.
 
 If a deploy fails, the old version usually keeps running: the installer stops at the failing step
 and says which. Fix it and push again, or run the installer by hand on the server.
