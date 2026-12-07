@@ -20,7 +20,16 @@ http://127.0.0.1:4081 {
 		zstd
 		gzip
 		match {
-			header Content-Type text/html* text/css* text/plain* text/javascript* application/javascript* application/json* application/xml* image/svg+xml* application/wasm*
+			# One value per line; repeated header matchers are OR'd.
+			header Content-Type text/html*
+			header Content-Type text/css*
+			header Content-Type text/plain*
+			header Content-Type text/javascript*
+			header Content-Type application/javascript*
+			header Content-Type application/json*
+			header Content-Type application/xml*
+			header Content-Type image/svg+xml*
+			header Content-Type application/wasm*
 		}
 	}
 }
