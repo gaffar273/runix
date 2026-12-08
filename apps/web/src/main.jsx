@@ -239,9 +239,22 @@ function Domains({ project }) {
     {data?.domains.map(domain => <div className="domainRow" key={domain.hostname}>
       <div>
         <a href={"https://" + domain.hostname} target="_blank" rel="noreferrer">{domain.hostname}</a>
-        <small className={"dns dns-" + domain.dns.status}>
-          {dnsLabels[domain.dns.status]}{domain.dns.status === "elsewhere" && `: ${domain.dns.addresses.join(", ")}`}
-        </small>
+        {domain.verified
+          ? <small className={"dns dns-" + domain.dns.status}>
+              {dnsLabels[domain.dns.status]}{domain.dns.status === "elsewhere" && `: ${domain.dns.addresses.join(", ")}`}
+            </small>
+          : <small className="dns dns-elsewhere">
+              {domain.taken ? "Another project proved ownership of this domain first" : "Waiting for ownership proof: not served yet"}
+            </small>}
+        {domain.verification && !domain.taken && <div className="verifyHelp">
+          <p className="empty">Prove you own this domain: create this record, then check again.</p>
+          <table>
+            <thead><tr><th>Type</th><th>Name</th><th>Value</th></tr></thead>
+            <tbody><tr><td>{domain.verification.type}</td><td><code>{domain.verification.name}</code></td>
+              <td><code>{domain.verification.value}</code></td></tr></tbody>
+          </table>
+          <button type="button" className="quiet" disabled={busy} onClick={load}>Check again</button>
+        </div>}
       </div>
       <button type="button" className="quiet" disabled={busy} onClick={() => remove(domain.hostname)}>Remove</button>
     </div>)}

@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { Resolver } from "node:dns/promises";
 import type { FastifyInstance } from "fastify";
 import { db } from "@runix/db";
@@ -5,6 +6,11 @@ import type { createRedisClient } from "@runix/queue";
 import { baseDomain, domainKey, normalizeCustomDomain, projectSlug } from "@runix/shared/domain";
 
 const uuidParams = { type: "object", properties: { id: { type: "string", format: "uuid" } } };
+
+/** The TXT record that proves a user controls a domain: its name and the value it must hold. */
+export function verificationRecord(hostname: string, token: string) {
+  return { type: "TXT", name: `_runix.${hostname}`, value: `runix-verification=${token}` };
+}
 
 type DnsStatus = { status: "ok" | "elsewhere" | "missing" | "unknown"; addresses: string[] };
 
@@ -34,18 +40,59 @@ export function registerDomains(app: FastifyInstance, redis: ReturnType<typeof c
     const slug = projectSlug(hostname);
     const result = slug
       ? await db.query("SELECT 1 FROM projects WHERE slug = $1", [slug])
-      : await db.query("SELECT 1 FROM domains WHERE hostname = $1", [hostname]);
+      : await db.query("SELECT 1 FROM domains WHERE hostname = $1 AND verified_at IS NOT NULL", [hostname]);
     return reply.code(result.rowCount ? 200 : 403).send();
   });
+
+  /** Drops cached proxy answers for a hostname, so a change is served straight away. */
+  const forget = (hostname: string) => redis.del(domainKey(hostname)).catch(() => {});
+
+  /**
+   * Marks a domain verified for a project and drops the other projects' pending claims on it.
+   * False when another project verified it first.
+   */
+  async function markVerified(hostname: string, projectId: string) {
+    try {
+      await db.query("UPDATE domains SET verified_at = NOW() WHERE hostname = $1 AND project_id = $2 AND verified_at IS NULL",
+        [hostname, projectId]);
+    } catch (error) {
+      if ((error as { code?: string }).code === "23505") return false;
+      throw error;
+    }
+    await db.query("DELETE FROM domains WHERE hostname = $1 AND project_id <> $2 AND verified_at IS NULL", [hostname, projectId]);
+    await forget(hostname);
+    return true;
+  }
+
+  /** Looks for a pending domain's TXT record and verifies the domain when it is there. */
+  async function checkOwnership(resolver: Resolver, hostname: string, projectId: string, token: string) {
+    const { name, value } = verificationRecord(hostname, token);
+    const records = await resolver.resolveTxt(name).catch(() => [] as string[][]);
+    if (!records.some(chunks => chunks.join("") === value)) return "pending" as const;
+    return await markVerified(hostname, projectId) ? "verified" as const : "taken" as const;
+  }
 
   app.get<{ Params: { id: string } }>("/projects/:id/domains", { schema: { params: uuidParams } }, async (req, reply) => {
     const { rows: [project] } = await db.query("SELECT slug FROM projects WHERE id = $1", [req.params.id]);
     if (!project) return reply.code(404).send({ error: "Project not found" });
     const { rows } = await db.query(
-      "SELECT hostname, created_at FROM domains WHERE project_id = $1 ORDER BY created_at", [req.params.id]);
+      `SELECT hostname, created_at, verified_at, verification_token FROM domains WHERE project_id = $1 ORDER BY created_at`,
+      [req.params.id]);
     const resolver = new Resolver({ timeout: 3000, tries: 1 });
     const server = await serverAddresses(resolver);
-    const domains = await Promise.all(rows.map(async row => ({ ...row, dns: await dnsStatus(resolver, row.hostname, server) })));
+    const domains = await Promise.all(rows.map(async row => {
+      // Pending domains are checked on every listing, so the dashboard shows them going live.
+      const ownership = row.verified_at ? "verified" : await checkOwnership(resolver, row.hostname, req.params.id, row.verification_token);
+      return {
+        hostname: row.hostname,
+        created_at: row.created_at,
+        verified: ownership === "verified",
+        // Another project proved ownership first: this claim can only be removed.
+        taken: ownership === "taken",
+        verification: ownership === "verified" ? null : verificationRecord(row.hostname, row.verification_token),
+        dns: await dnsStatus(resolver, row.hostname, server),
+      };
+    }));
     reply.header("Cache-Control", "no-store");
     return {
       domains,
@@ -67,20 +114,32 @@ export function registerDomains(app: FastifyInstance, redis: ReturnType<typeof c
     } catch (error) {
       return reply.code(400).send({ error: (error as Error).message });
     }
-    const { rows: [added] } = await db.query(
-      `INSERT INTO domains (hostname, project_id) SELECT $1, id FROM projects WHERE id = $2
-       ON CONFLICT (hostname) DO NOTHING RETURNING hostname, created_at`, [hostname, req.params.id]);
-    if (!added) {
-      const { rows: [owner] } = await db.query(
-        "SELECT p.id, p.name FROM domains d JOIN projects p ON p.id = d.project_id WHERE d.hostname = $1", [hostname]);
-      if (!owner) return reply.code(404).send({ error: "Project not found" });
-      return reply.code(409).send({ error: owner.id === req.params.id
-        ? `${hostname} is already added`
-        : `${hostname} is already used by the project ${owner.name}` });
+    const { rows: claims } = await db.query(
+      "SELECT project_id, verified_at FROM domains WHERE hostname = $1 AND (verified_at IS NOT NULL OR project_id = $2)",
+      [hostname, req.params.id]);
+    if (claims.some(claim => claim.project_id === req.params.id)) return reply.code(409).send({ error: `${hostname} is already added` });
+    if (claims.length) return reply.code(409).send({ error: `${hostname} is already used by another project` });
+
+    // Admins run the server, so their domains go live straight away. Other accounts prove
+    // ownership first, or they could take over a domain that someone else points here.
+    const trusted = req.caller.admin;
+    const token = trusted ? null : randomBytes(16).toString("hex");
+    try {
+      await db.query("INSERT INTO domains (hostname, project_id, verification_token) VALUES ($1, $2, $3)",
+        [hostname, req.params.id, token]);
+    } catch (error) {
+      if ((error as { code?: string }).code === "23505") return reply.code(409).send({ error: `${hostname} is already added` });
+      throw error;
     }
-    // Drop a cached "not a custom domain" answer, so the proxy serves it straight away.
-    await redis.del(domainKey(hostname)).catch(() => {});
-    return reply.code(201).send(added);
+    if (trusted && !await markVerified(hostname, req.params.id)) {
+      await db.query("DELETE FROM domains WHERE hostname = $1 AND project_id = $2", [hostname, req.params.id]);
+      return reply.code(409).send({ error: `${hostname} is already used by another project` });
+    }
+    return reply.code(201).send({
+      hostname,
+      verified: trusted,
+      verification: token ? verificationRecord(hostname, token) : null,
+    });
   });
 
   app.delete<{ Params: { id: string; hostname: string } }>("/projects/:id/domains/:hostname", { schema: {
@@ -89,7 +148,7 @@ export function registerDomains(app: FastifyInstance, redis: ReturnType<typeof c
     const hostname = req.params.hostname.toLowerCase();
     const result = await db.query("DELETE FROM domains WHERE hostname = $1 AND project_id = $2", [hostname, req.params.id]);
     if (!result.rowCount) return reply.code(404).send({ error: "Domain not found" });
-    await redis.del(domainKey(hostname)).catch(() => {});
+    await forget(hostname);
     return reply.code(204).send();
   });
 }
