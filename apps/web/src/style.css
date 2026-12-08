@@ -289,9 +289,11 @@ pre.commands { min-height: 0; margin: 0; padding: 10px 12px; border-radius: 8px;
 .domainAdd { display: flex; align-items: end; gap: 10px; margin-top: 14px; }
 .domainAdd label { flex: 1; }
 .dnsHelp { margin-top: 20px; }
-.dnsHelp table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 8px 0; }
-.dnsHelp th, .dnsHelp td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--color-hairline); }
-.dnsHelp th { color: var(--color-fg-dim); font-weight: 500; }
+.verifyHelp { margin-top: 6px; justify-items: start; }
+.verifyHelp code { overflow-wrap: anywhere; }
+.dnsHelp table, .verifyHelp table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 8px 0; }
+.dnsHelp th, .dnsHelp td, .verifyHelp th, .verifyHelp td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--color-hairline); }
+.dnsHelp th, .verifyHelp th { color: var(--color-fg-dim); font-weight: 500; }
 .authSwitch { display: flex; justify-content: center; gap: 14px; flex-wrap: wrap; margin-top: 12px; }
 .linkButton { padding: 0; border: 0; background: none; box-shadow: none; color: var(--color-brand-light); font-weight: 500; }
 .linkButton:hover { background: none; text-decoration: underline; }

@@ -43,8 +43,12 @@ Serve a project at the user's own domain (`weather.example.com`), not only at `<
 - [x] Docs in `infra/hosting.md`
 - [x] Tested locally: API validation, TLS approval, proxy routing, removal, DNS status
 - [ ] Test on the VPS with a real domain (certificate issued, site loads over HTTPS)
-- [ ] Prove domain ownership (TXT record) before a domain goes live: with accounts, one user could
-      otherwise claim a domain that another user owns
+- [x] Prove domain ownership (TXT record) before a domain goes live: with accounts, one user could
+      otherwise claim a domain that another user owns. Accounts that are not admins publish
+      `_runix.<domain>` TXT `runix-verification=<token>`; admins' domains go live straight away.
+      Several projects can wait on one hostname and the first to verify gets it
+      (`015_domain_verification.sql`). Tested locally against a scratch database. The TXT lookup
+      itself still needs a test with a real domain.
 - [ ] Redirect `www.` to the main domain (optional per domain)
 - [ ] Domains in the CLI (`runix domains add/list/remove`)
 

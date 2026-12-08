@@ -168,7 +168,7 @@ async function startProxy() {
     const cached = await redis.get(domainKey(hostname)).catch(() => null);
     if (cached !== null) return cached || null;
     const { rows: [row] } = await db.query(
-      "SELECT p.slug FROM domains d JOIN projects p ON p.id = d.project_id WHERE d.hostname = $1", [hostname]);
+      "SELECT p.slug FROM domains d JOIN projects p ON p.id = d.project_id WHERE d.hostname = $1 AND d.verified_at IS NOT NULL", [hostname]);
     // Unknown hostnames are cached as "", so random Host headers do not reach Postgres every time.
     await redis.set(domainKey(hostname), row?.slug ?? "", { EX: DOMAIN_CACHE_TTL_SEC }).catch(() => {});
     return row?.slug ?? null;
