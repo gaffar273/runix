@@ -11,6 +11,8 @@
 #   --branch NAME          Branch to install                               [RUNIX_BRANCH]
 #   --dir PATH             Install directory (default /srv/runix)          [RUNIX_DIR]
 #   --no-swap              Do not create a swap file on small VMs
+#   --postgres-port PORT   Local Postgres port on a fresh installation (default 5432)
+#   --redis-port PORT      Local Redis port on a fresh installation (default 6379)
 #   --yes                  Never prompt; fail if a required value is missing
 set -Eeuo pipefail
 
@@ -21,6 +23,8 @@ DOMAIN="${RUNIX_DOMAIN:-}"
 NODE_MAJOR=24
 MAKE_SWAP=1
 ASSUME_YES=0
+PG_PORT=
+CACHE_PORT=
 RUNIX_USER=runix
 CREDENTIALS=/root/runix-credentials.txt
 
@@ -33,7 +37,7 @@ warn() { printf '%s    ! %s%s\n' "$yellow" "$*" "$reset" >&2; }
 die()  { printf '%sError: %s%s\n' "$red" "$*" "$reset" >&2; exit 1; }
 trap 'die "Step \"$CURRENT_STEP\" failed (see the output above). Fix the cause and run the installer again; it resumes safely."' ERR
 
-usage() { sed -n '2,19p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; exit 0; }
+usage() { sed -n '1d; /^#/!q; s/^# \{0,1\}//p' "$0" 2>/dev/null; exit 0; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -44,6 +48,8 @@ while [ $# -gt 0 ]; do
     --branch) BRANCH="${2:-}"; shift 2 ;;
     --dir) DIR="${2:-}"; shift 2 ;;
     --no-swap) MAKE_SWAP=0; shift ;;
+    --postgres-port) PG_PORT="${2:?Missing Postgres port}"; shift 2 ;;
+    --redis-port) CACHE_PORT="${2:?Missing Redis port}"; shift 2 ;;
     --yes|-y) ASSUME_YES=1; shift ;;
     -h|--help) usage ;;
     *) die "Unknown option: $1 (see --help)" ;;
@@ -84,6 +90,18 @@ DOMAIN="$(printf '%s' "$DOMAIN" | tr '[:upper:]' '[:lower:]' | sed 's#^https\?:/
 printf '%s' "$DOMAIN" | grep -Eq '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$' \
   || die "\"$DOMAIN\" is not a valid domain name (no scheme, port or path)"
 info "Domain: $DOMAIN (apps at https://<project>.$DOMAIN)"
+
+saved_pg_port="$(env_value RUNIX_POSTGRES_PORT)"; saved_pg_port=${saved_pg_port:-5432}
+saved_cache_port="$(env_value RUNIX_REDIS_PORT)"; saved_cache_port=${saved_cache_port:-6379}
+PG_PORT=${PG_PORT:-$saved_pg_port}
+CACHE_PORT=${CACHE_PORT:-$saved_cache_port}
+for port in "$PG_PORT" "$CACHE_PORT"; do
+  [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )) || die "Invalid database port: $port"
+done
+[ "$PG_PORT" != "$CACHE_PORT" ] || die "Postgres and Redis need distinct ports"
+if [ -f "$DIR/.env" ] && { [ "$PG_PORT" != "$saved_pg_port" ] || [ "$CACHE_PORT" != "$saved_cache_port" ]; }; then
+  die "This installation already has database ports configured in $DIR/.env"
+fi
 
 mem_mb=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
 disk_gb=$(df -Pk / | awk 'NR==2 {print int($4/1024/1024)}')
@@ -171,9 +189,11 @@ if [ ! -f "$DIR/.env" ]; then
   pg_password=$(random_hex 24)
   umask 077
   cat > "$DIR/.env" <<EOF
-DATABASE_URL=postgresql://runix:${pg_password}@127.0.0.1:5432/runix
+RUNIX_POSTGRES_PORT=${PG_PORT}
+DATABASE_URL=postgresql://runix:${pg_password}@127.0.0.1:${PG_PORT}/runix
 POSTGRES_PASSWORD=${pg_password}
-REDIS_URL=redis://127.0.0.1:6379
+RUNIX_REDIS_PORT=${CACHE_PORT}
+REDIS_URL=redis://127.0.0.1:${CACHE_PORT}
 RUNIX_BASE_DOMAIN=${DOMAIN}
 RUNIX_API_KEY=$(random_hex 32)
 GITHUB_WEBHOOK_SECRET=$(random_hex 32)
@@ -207,6 +227,9 @@ as_runix "npm ci --no-audit --no-fund --loglevel=error && npm run build:web --si
 info "Dashboard built"
 
 step "Starting Postgres and Redis"
+# Compose normally gives shell variables precedence over --env-file. Use the
+# saved ports that match the API and worker connection strings.
+unset RUNIX_POSTGRES_PORT RUNIX_REDIS_PORT
 as_runix "docker compose --env-file .env -f infra/docker-compose.yml up -d --wait --quiet-pull" >/dev/null 2>&1 \
   || as_runix "docker compose --env-file .env -f infra/docker-compose.yml up -d --wait"
 as_runix "npm run migrate --silent"

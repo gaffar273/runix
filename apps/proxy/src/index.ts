@@ -1,4 +1,6 @@
 import { serverlessResolver } from "./serverless.js";
+import { randomUUID } from "node:crypto";
+import { mappedPort } from "@runix/shared/container";
 import http from "node:http";
 import net from "node:net";
 import { baseDomain, domainKey, projectSlug } from "@runix/shared/domain";
@@ -149,6 +151,9 @@ async function startProxy() {
   await redis.connect();
 
   const resolveServerless = serverlessResolver(redis);
+  // Docker can publish a different host port after a restart. A new proxy must
+  // verify persisted server routes before it forwards even the first request.
+  const proxyInstance = randomUUID();
   async function serverlessRoute(slug: string, cached?: Parameters<typeof resolveServerless>[1]): Promise<RouteTarget | null> {
     const port = await resolveServerless(slug, cached);
     return port ? { type: "server", port } : null;
@@ -175,7 +180,7 @@ async function startProxy() {
       try {
         const target = JSON.parse(cached);
         if (target?.type === "serverless") return serverlessRoute(slug, target);
-        if (target?.version === 2 && target.type === "server" && Number.isInteger(target.port) && target.port > 0 && target.port <= 65535) {
+        if (target?.verifiedBy === proxyInstance && target.type === "server" && Number.isInteger(target.port) && target.port > 0 && target.port <= 65535) {
           return target;
         }
         if (target?.type === "static" && typeof target.staticDir === "string" && path.isAbsolute(target.staticDir)) {
@@ -187,7 +192,7 @@ async function startProxy() {
     }
 
     const result = await db.query(
-      `SELECT p.deployment_mode, d.port, d.static_dir, d.status
+      `SELECT p.deployment_mode, d.id, d.container_name, d.port, d.static_dir, d.status
        FROM projects p
        LEFT JOIN deployments d ON p.active_deployment_id = d.id
        WHERE p.slug = $1`,
@@ -198,13 +203,22 @@ async function startProxy() {
     if (deployment?.deployment_mode === "serverless") return serverlessRoute(slug);
     if (!deployment || deployment.status !== "live") return null;
 
-    const target: RouteTarget | null = deployment.static_dir
-      ? { type: "static", staticDir: deployment.static_dir }
-      : deployment.port ? { type: "server", port: Number(deployment.port) } : null;
-
-    if (target) {
+    if (deployment.static_dir) {
+      const target = { type: "static" as const, staticDir: deployment.static_dir };
       await redis.set(routeKey(slug), JSON.stringify({ ...target, version: 2 }), { EX: CACHE_TTL_SEC, NX: true }).catch(() => {});
+      return target;
     }
+    if (!deployment.container_name) return null;
+    const port = await mappedPort(deployment.container_name);
+    if (port !== deployment.port) {
+      await db.query("UPDATE deployments SET port = $1 WHERE id = $2 AND container_name = $3 AND port IS NOT DISTINCT FROM $4",
+        [port, deployment.id, deployment.container_name, deployment.port]);
+    }
+    const target = { type: "server" as const, port };
+    const verified = JSON.stringify({ ...target, version: 2, id: deployment.id, verifiedBy: proxyInstance });
+    // A deployment or rollback may have published a newer route during docker inspect.
+    await redis.eval("if (redis.call('get',KEYS[1]) or '') == ARGV[1] then return redis.call('set',KEYS[1],ARGV[2],'EX',ARGV[3]) end",
+      { keys: [routeKey(slug)], arguments: [cached ?? "", verified, String(CACHE_TTL_SEC)] }).catch(() => {});
     return target;
   }
 

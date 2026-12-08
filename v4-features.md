@@ -9,7 +9,7 @@ Status: ⬜ not started · 🟨 in progress · ✅ done
 |---|---------|--------|
 | 0 | Auto-detect plain static sites | ✅ |
 | 1 | Custom domains | 🟨 |
-| 2 | Windows support | ⬜ |
+| 2 | Windows support | ✅ |
 | 3 | Run on any device: Docker Compose install, LAN mode, tunnels | ⬜ |
 | 4 | Auto-detect other languages (Python, Go, PHP, ...) | ⬜ |
 | 5 | One-click databases and backups | ⬜ |
@@ -48,19 +48,22 @@ Serve a project at the user's own domain (`weather.example.com`), not only at `<
 - [ ] Redirect `www.` to the main domain (optional per domain)
 - [ ] Domains in the CLI (`runix domains add/list/remove`)
 
-## 2. Windows support
+## 2. Windows support ✅
 
 Run Runix on a Windows 10/11 machine, both for development and as the host for the user's apps.
 
-- [ ] Decide the approach: Docker Desktop + Docker Compose (shared with item 3), or WSL2 + `install.sh`
-- [ ] PowerShell installer (`install.ps1`): checks Docker Desktop, sets up `.env` and secrets,
-      starts Runix, prints the dashboard URL and password
-- [ ] Start automatically when Windows starts
-- [ ] Check every place that runs shell commands or uses paths (git, docker, build dirs, static dirs)
-      for Windows differences
-- [ ] Build images for Linux containers under Docker Desktop (the default)
-- [ ] Docs: Windows section in `infra/hosting.md`
-- [ ] Test the full flow on Windows: install, create project, deploy, rollback, logs
+- [x] Use WSL2 with systemd and Docker Engine inside Ubuntu or Debian
+- [x] PowerShell installer (`infra/install.ps1`): checks the distribution and invokes `install.sh`
+      to configure secrets, start Runix, and print the dashboard URL and account setup key
+- [x] Add Windows boot task registration (`infra/enable-startup.ps1`)
+- [x] Verify a cold start of the WSL2 host: the API, HTTPS dashboard and deployed app recover.
+      The Windows boot task was dry-run only; a full PC reboot was excluded from the test.
+- [x] Check command and path handling, including a Git checkout with spaces, upload archives,
+      Docker build directories and static files served by the proxy
+- [x] Verify Linux container image builds using the WSL2 Docker Engine
+- [x] Docs: Windows section in `infra/hosting.md`
+- [x] Test the full flow on Windows: install on Debian WSL2, create a project, deploy two releases,
+      stream logs, roll back and verify the live response. Also tested with Windows-native dev services.
 
 ## 3. Run on any device
 

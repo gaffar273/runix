@@ -16,6 +16,35 @@ Run `npm run dev:infra`. The API and the worker apply database migrations themse
 
 Run `npm run dev:api`, `npm run dev:worker`, `npm run dev:proxy`, and `npm run dev:web` in separate terminals. Open the URL Vite prints. Create a project with a cloneable Git URL, branch, and mode. Use Configuration to save environment variables and the server's listening port. Deploy queues a build. Select a deployment to view its logs. The live app opens at `http://<slug>.localhost:8080`.
 
+## Windows host with WSL2
+
+Use a dedicated Ubuntu or Debian WSL2 distribution with systemd enabled. Runix installs Docker Engine, Caddy and the Runix services inside that distribution and keeps builds and data on its Linux filesystem. Leave Docker Desktop integration disabled for the selected distribution.
+
+From PowerShell, check the installed distributions with `wsl --list --verbose`. If you need a new one, run `wsl --install -d Ubuntu` and complete Ubuntu's first launch. If the installer reports that systemd is disabled, set `systemd=true` under `[boot]` in the distribution's `/etc/wsl.conf`, then restart the distribution.
+
+In a Windows checkout of this repository, run the following with your domain. Use `-Distribution Debian` if your distribution is named Debian.
+
+```powershell
+.\infra\install.ps1 -Domain runix.example.com -CheckOnly
+.\infra\install.ps1 -Domain runix.example.com
+```
+
+The second command provisions the distribution from Runix's main branch. It prints the dashboard URL and the setup key for creating the first admin account. If another service already uses port 5432 or 6379 on this machine, pass `-PostgresPort 25432 -RedisPort 26379` on the first install. Rerun the installer to update. It keeps the configured ports and secrets.
+
+For public HTTPS, point the domain and its wildcard at the host's public IP. Configure the router, Windows firewall and WSL network to deliver inbound TCP 80 and 443 to Caddy.
+
+### Start Runix when Windows boots
+
+After installing Runix, open an elevated PowerShell as the Windows user who owns the WSL distribution and run:
+
+```powershell
+.\infra\enable-startup.ps1 -Distribution Ubuntu
+```
+
+The script registers a boot task under that account and starts it immediately. The task keeps WSL running while systemd starts Docker, Caddy and Runix. Rerunning the script updates the same task. Use `-WhatIf` to preview registration.
+
+After rebooting, check the dashboard and run `wsl -d Ubuntu --exec systemctl is-active runix@api runix@worker runix@proxy docker caddy` to check the services. To remove automatic startup, use the task name printed by the script with `Stop-ScheduledTask -TaskName <name>` and `Unregister-ScheduledTask -TaskName <name>`.
+
 ## Linux VM: one-command install
 
 On a fresh Ubuntu (22.04+) or Debian (12+) VM, point DNS at it first (see below), then run:
