@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import { access } from "node:fs/promises";
 import {
-  containerLogs, dockerEnv, mappedPort, removeContainer, removeImage, runContainer, waitForReady,
+  containerLogs, dockerEnv, mappedPort, ownLabels, removeContainer, removeImage, runContainer, waitForReady,
   type ResourceLimits,
 } from "@runix/shared/container";
 import { generateDockerfile } from "./dockerfile.js";
@@ -65,7 +65,8 @@ export async function buildImage(buildDir: string, imageTag: string, options: {
 
   // Build args receive values from the Docker CLI's environment, never from its argument list.
   const env = dockerEnv(Object.fromEntries(buildArgs.map(name => [name, envVars[name]])), "--build-arg");
-  const labels = Object.entries(options.labels).flatMap(([key, value]) => ["--label", `${key}=${value}`]);
+  // The janitor prunes only images (and the containers made from them) that carry this install's label.
+  const labels = Object.entries({ ...options.labels, ...ownLabels() }).flatMap(([key, value]) => ["--label", `${key}=${value}`]);
   await runCommandStream("docker", [
     "build", "--progress=plain", "-f", path.join(buildDir, dockerfile), ...labels, ...env.args, "-t", imageTag, buildDir,
   ], onLog, { signal: options.signal, env: { ...env.env, DOCKER_BUILDKIT: "1" } });
@@ -85,7 +86,7 @@ export async function buildAndRunContainer(
   }
 ) {
   const { containerPort = 3000, envVars = {}, onLog, signal } = options;
-  const labels = { "runix.managed": "true", "runix.project": slug, "runix.deployment": deploymentId };
+  const labels = { "runix.project": slug, "runix.deployment": deploymentId };
   const imageTag = `runix-${slug}:${deploymentId}`;
   const containerName = `runix-${slug}-${deploymentId}`;
 

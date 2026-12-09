@@ -70,3 +70,12 @@
 	bind {$RUNIX_ORIGIN_BIND:127.0.0.1}
 	import plain_site
 }
+
+# Where a Tailscale Funnel node for the dashboard delivers traffic (http://localhost:8082, or
+# http://caddy:8082 in Docker Compose). The node's name (runix.<tailnet>.ts.net) is not the base
+# domain, so this port serves the dashboard for any Host.
+:8082 {
+	bind {$RUNIX_ORIGIN_BIND:127.0.0.1}
+	import compress
+	import dashboard
+}

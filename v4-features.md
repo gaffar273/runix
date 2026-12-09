@@ -96,7 +96,17 @@ certificates), `lan` (plain HTTP) or `tunnel` (Cloudflare Tunnel). Docs: "Run an
       Runix in Docker reaches app containers by name on `runix-apps` (`RUNIX_APP_NETWORK=direct`)
       instead of their loopback ports. Tested on Docker Engine in WSL2: static site from Git, Node
       server uploaded with the CLI, WebSockets, serverless wake-up, rollback, changing mode and domain.
-      Not yet tried on Docker Desktop (Windows/macOS).
+      Docker Desktop on Windows 11 (engine 29.10, amd64), 2026-12-09: the same checks pass in LAN mode
+      (`<ip-with-dashes>.sslip.io` and the bare IP, port 80); a sleeping app woke in about 2 s.
+      Opened from the same Windows machine only, not yet from a second device on the network.
+      Not yet tried on Docker Desktop for macOS.
+- [x] Several Runix installs on one Docker engine (a dev setup plus the Compose stack, say): each
+      install has a permanent ID (`settings.instance`, migration-free via `loadInstanceId`); every
+      container and image it creates carries `runix.instance=<id>`, and the janitor removes orphans
+      and prunes images only with its own label. Build cache prune stays engine-wide (no labels).
+      Containers from before the label are never treated as orphans. Tested on Docker Desktop with
+      the Compose stack next to a dev setup: the dev app containers survived the janitor.
+      Still shared: the `runix-cloudflared` name, so only one install can run a Cloudflare Tunnel.
 - [x] LAN mode: plain HTTP (`infra/Caddyfile.http`); a bare IP opens the dashboard; apps at
       `http://<slug>.<ip-with-dashes>.sslip.io`, which every device resolves without DNS setup
       (instead of `<slug>.local`: mDNS names per app need host networking and do not work from
@@ -107,7 +117,17 @@ certificates), `lan` (plain HTTP) or `tunnel` (Cloudflare Tunnel). Docs: "Run an
       trusts `X-Forwarded-Proto` only there. Tested with Cloudflare quick tunnels (Compose and host
       install): apps answer through Cloudflare with `https`; the token API with real-format tokens.
 - [ ] Test the dashboard flow with a real named tunnel and token (needs a Cloudflare account)
-- [ ] Tailscale Funnel as a second tunnel option
+- [x] Tailscale Funnel as a second tunnel option (2026-12-09). Funnel serves one name per device
+      (`<device>.<tailnet>.ts.net`, no wildcards, no custom domains), so Runix runs one
+      `tailscale/tailscale` node per published app, plus one for the dashboard if wanted. Admin pastes a
+      reusable tagged auth key in Settings → Tailscale Funnel and picks what to publish (`funnels`
+      table, `apps/api/src/funnel.ts`). Nodes forward to Caddy: apps to 8081 (the proxy maps the
+      node's DNS name, read from `tailscale status`, to the project), the dashboard to a new
+      dashboard-only origin on 8082. Reconciled every minute; deleting a project logs its node out.
+      Tested on Docker Desktop with fake keys: node start, serve config, status message from
+      Tailscale ("invalid key"), key replacement, removal, project delete, routing by `.ts.net` Host.
+- [ ] Test Funnel with a real tailnet and auth key (needs a Tailscale account): joining, the
+      reported DNS name, the funnel/https capability checks, and a public request end to end
 - [x] Custom domains through the tunnel (with item 1): the Domains page shows the proxied CNAME to
       `<tunnel id>.cfargotunnel.com`; the domain check asks the domain itself
       (`/.well-known/runix-instance`) because DNS gives Cloudflare's addresses. Tested end to end

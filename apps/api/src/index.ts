@@ -8,9 +8,10 @@ import { removeContainer, removeImage } from "@runix/shared/container";
 import { domainKey, projectUrl } from "@runix/shared/domain";
 import { registerDomains } from "./domains.js";
 import { ensureTunnel, registerTunnel } from "./tunnel.js";
+import { reconcileFunnels, registerFunnels, startFunnels } from "./funnel.js";
 import { registerGithub } from "./github.js";
 import { registerUploads, UPLOADS_ROOT } from "./uploads.js";
-import { activateDeployment, db, DeploymentError, GithubError, migrate } from "@runix/db";
+import { activateDeployment, db, DeploymentError, GithubError, loadInstanceId, migrate } from "@runix/db";
 import { createRedisClient, enqueueDeployment } from "@runix/queue";
 
 const resourceSchema = {
@@ -34,6 +35,7 @@ registerMetrics(app, redis);
 registerUploads(app, redis, (req, projectId) => canAccessProject(req.caller, projectId));
 registerDomains(app, redis);
 registerTunnel(app);
+registerFunnels(app, redis);
 
 app.setErrorHandler((error: FastifyError, req, reply) => {
   if (error instanceof DeploymentError) return reply.code(error.statusCode).send({ error: error.message });
@@ -244,7 +246,9 @@ app.delete<{ Params: { id: string } }>("/projects/:id", { schema: { params: uuid
     }
     const artifacts = await client.query(
       "SELECT container_name, image_tag FROM deployments WHERE project_id = $1", [req.params.id]);
-    const domains = await client.query("SELECT hostname FROM domains WHERE project_id = $1", [req.params.id]);
+    const domains = await client.query(
+      "SELECT hostname FROM domains WHERE project_id = $1 UNION SELECT hostname FROM funnels WHERE project_id = $1 AND hostname IS NOT NULL",
+      [req.params.id]);
     // Running builds notice the missing project when they try to go live and clean up after themselves.
     await client.query("UPDATE projects SET active_deployment_id = NULL WHERE id = $1", [req.params.id]);
     await client.query("DELETE FROM projects WHERE id = $1", [req.params.id]);
@@ -268,6 +272,8 @@ app.delete<{ Params: { id: string } }>("/projects/:id", { schema: { params: uuid
   const staticDir = path.resolve(staticRoot, removed.slug);
   if (path.dirname(staticDir) === staticRoot) await rm(staticDir, { recursive: true, force: true }).catch(() => {});
   await rm(path.join(UPLOADS_ROOT, req.params.id), { recursive: true, force: true }).catch(() => {});
+  // Its Funnel node (if any) leaves the tailnet; the row went with the project.
+  reconcileFunnels(redis).catch(() => {});
   return reply.code(204).send();
 });
 
@@ -304,8 +310,10 @@ app.get<{ Params: { id: string } }>("/deployments/:id/logs", { schema: { params:
 
 async function start() {
   await migrate();
+  await loadInstanceId();
   await redis.connect();
   ensureTunnel().catch(error => app.log.error(error, "Could not start the tunnel connector"));
+  startFunnels(redis);
   // Loopback behind Caddy on a host install; API_HOST=0.0.0.0 when Caddy runs in another container.
   await app.listen({ port: Number(process.env.API_PORT) || 4000, host: process.env.API_HOST || "127.0.0.1" });
 }

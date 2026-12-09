@@ -8,6 +8,9 @@
 		# The tunnel connector says how the visitor connected (X-Forwarded-Proto: https).
 		trusted_proxies static private_ranges
 	}
+	servers {$RUNIX_ORIGIN_BIND:127.0.0.1}:8082 {
+		trusted_proxies static private_ranges
+	}
 }
 
 import runix-common.caddy
