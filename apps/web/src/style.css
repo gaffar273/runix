@@ -245,6 +245,7 @@ textarea { font-family: monospace; }
   .listView .tile { grid-template-columns: minmax(0, 1fr) auto; }
   .listView .tileRepo { grid-column: 1/-1; grid-row: 2; }
   .eventColumns { display: none; }
+  .domainAdd { flex-wrap: wrap; }
   .deploymentEvent { grid-template-columns: minmax(0, 1fr) auto; }
   .deploymentEvent .deploymentStatus { grid-area: 1/2; }
   .deploymentEvent time { font-size: 11px; }
@@ -296,6 +297,12 @@ pre.commands { min-height: 0; margin: 0; padding: 10px 12px; border-radius: 8px;
 .dnsHelp table, .verifyHelp table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 8px 0; }
 .dnsHelp th, .dnsHelp td, .verifyHelp th, .verifyHelp td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--color-hairline); }
 .dnsHelp th, .verifyHelp th { color: var(--color-fg-dim); font-weight: 500; }
+.funnels { width: 100%; border-collapse: collapse; font-size: 13px; margin: 8px 0; }
+.funnels th, .funnels td { text-align: left; vertical-align: top; padding: 6px 8px; border-bottom: 1px solid var(--color-hairline); }
+.funnels th:first-child, .funnels td:first-child, .funnels td:last-child { white-space: nowrap; }
+.funnels td:nth-child(2) { min-width: 160px; overflow-wrap: anywhere; }
+.funnels td:nth-child(3) { width: 100%; }
+.funnels th { color: var(--color-fg-dim); font-weight: 500; }
 .authSwitch { display: flex; justify-content: center; gap: 14px; flex-wrap: wrap; margin-top: 12px; }
 .linkButton { padding: 0; border: 0; background: none; box-shadow: none; color: var(--color-brand-light); font-weight: 500; }
 .linkButton:hover { background: none; text-decoration: underline; }
@@ -310,3 +317,11 @@ pre.commands { min-height: 0; margin: 0; padding: 10px 12px; border-radius: 8px;
 .steps { margin: 8px 0; padding-left: 20px; display: grid; gap: 8px; font-size: 13px; color: var(--color-fg-dim); }
 .steps ul { margin: 4px 0; padding-left: 18px; }
 .steps code { overflow-wrap: anywhere; }
+@media (max-width: 720px) {
+  .funnels thead { display: none; }
+  .funnels tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; border-bottom: 1px solid var(--color-hairline); }
+  .funnels td { border: 0; }
+  .funnels td:nth-child(2), .funnels td:nth-child(3) { grid-column: 1/-1; }
+  .funnels td:last-child { grid-row: 1; grid-column: 2; }
+  .funnels td:nth-child(3) { width: auto; }
+}

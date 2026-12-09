@@ -6,7 +6,7 @@ import net from "node:net";
 import { baseDomain, domainKey, projectSlug, redirectEntry, wwwCounterpart } from "@runix/shared/domain";
 import path from "node:path";
 import { readFile, realpath, stat } from "node:fs/promises";
-import { db } from "@runix/db";
+import { db, loadInstanceId } from "@runix/db";
 import { createRedisClient } from "@runix/queue";
 
 const PROXY_PORT = Number(process.env.PROXY_PORT) || 8080;
@@ -151,6 +151,8 @@ async function serveStatic(staticDir: string, req: http.IncomingMessage, res: ht
 async function startProxy() {
   const redis = createRedisClient();
   await redis.connect();
+  // Woken serverless containers carry this install's label (see loadInstanceId).
+  await loadInstanceId();
 
   const resolveServerless = serverlessResolver(redis);
   // Docker can publish a different host port after a restart. A new proxy must
@@ -180,8 +182,11 @@ async function startProxy() {
 
     const cached = await redis.get(domainKey(hostname)).catch(() => null);
     if (cached !== null) return answerOf(cached);
+    // A verified custom domain, or the name of the project's Tailscale Funnel node (<node>.<tailnet>.ts.net).
     const { rows: [row] } = await db.query(
-      "SELECT p.slug FROM domains d JOIN projects p ON p.id = d.project_id WHERE d.hostname = $1 AND d.verified_at IS NOT NULL", [hostname]);
+      `SELECT p.slug FROM domains d JOIN projects p ON p.id = d.project_id WHERE d.hostname = $1 AND d.verified_at IS NOT NULL
+       UNION ALL SELECT p.slug FROM funnels f JOIN projects p ON p.id = f.project_id WHERE f.hostname = $1
+       LIMIT 1`, [hostname]);
     let entry: string = row?.slug ?? "";
     // A domain of its own always wins; only otherwise can the counterpart redirect it.
     const counterpart = row ? null : wwwCounterpart(hostname);

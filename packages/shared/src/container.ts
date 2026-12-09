@@ -60,6 +60,27 @@ export function dockerEnv(vars: Record<string, string>, flag = "-e") {
   return { args, env };
 }
 
+let instance = "";
+
+/**
+ * This install's permanent ID (settings.instance in its database), loaded once at startup with
+ * loadInstanceId from @runix/db. Several installs can share one Docker engine (a dev setup next
+ * to the Compose stack, say); the label tells each one which containers and images are its own.
+ */
+export function setInstanceId(id: string) {
+  instance = id;
+}
+
+export function instanceId() {
+  if (!instance) throw new Error("This process did not load the Runix instance ID (loadInstanceId) at startup");
+  return instance;
+}
+
+/** The labels every container and image Runix creates carries. */
+export function ownLabels(): Record<string, string> {
+  return { "runix.managed": "true", "runix.instance": instanceId() };
+}
+
 export type RunOptions = { labels?: Record<string, string> };
 
 export async function runContainer(name: string, image: string, port: number, env: Record<string, string>,
@@ -67,7 +88,7 @@ export async function runContainer(name: string, image: string, port: number, en
   await ensureAppNetwork();
   // Most Node, Python and Ruby frameworks read PORT. A user-defined PORT still wins.
   const passed = dockerEnv({ PORT: String(port), ...env });
-  const labels = Object.entries({ "runix.managed": "true", ...options.labels })
+  const labels = Object.entries({ ...options.labels, ...ownLabels() })
     .flatMap(([key, value]) => ["--label", `${key}=${value}`]);
   try {
     await docker("docker", ["run", "-d", "-p", `127.0.0.1::${port}`, "--restart", "unless-stopped", "--init",

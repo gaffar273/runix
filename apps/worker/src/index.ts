@@ -1,7 +1,7 @@
 import { rm } from "node:fs/promises";
 import { hostname } from "node:os";
 import { projectUrl } from "@runix/shared/domain";
-import { activateDeployment, db, githubRepo, migrate, repoToken } from "@runix/db";
+import { activateDeployment, db, githubRepo, loadInstanceId, migrate, repoToken } from "@runix/db";
 import { createRedisClient, DEPLOY_STREAM, enqueueDeployment, type RedisClient } from "@runix/queue";
 import { cloneRepo } from "./git.js";
 import { extractUpload } from "./archive.js";
@@ -254,6 +254,7 @@ async function recover(redis: RedisClient) {
 
 async function startWorker() {
   await migrate();
+  await loadInstanceId();
   const redis = createRedisClient();
   await redis.connect();
 
