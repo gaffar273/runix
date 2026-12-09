@@ -1,9 +1,13 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { Resolver } from "node:dns/promises";
 import type { FastifyInstance } from "fastify";
 import { db } from "@runix/db";
 import type { createRedisClient } from "@runix/queue";
-import { baseDomain, domainKey, normalizeCustomDomain, projectSlug, wwwCounterpart } from "@runix/shared/domain";
+import { baseDomain, domainKey, normalizeCustomDomain, projectSlug, runixMode, wwwCounterpart } from "@runix/shared/domain";
+import { tunnelId } from "./tunnel.js";
+
+/** Answered at /.well-known/runix-instance on every hostname, to check that one reaches this server. */
+const INSTANCE = randomUUID();
 
 const uuidParams = { type: "object", properties: { id: { type: "string", format: "uuid" } } };
 
@@ -22,18 +26,41 @@ async function addresses(resolver: Resolver, hostname: string) {
 
 /** The addresses of this server, as the base domain's DNS records give them. */
 async function serverAddresses(resolver: Resolver) {
-  return baseDomain === "localhost" ? [] : addresses(resolver, baseDomain);
+  // On a LAN or behind a tunnel, the base domain does not give this server's public address.
+  return baseDomain === "localhost" || runixMode !== "public" ? [] : addresses(resolver, baseDomain);
+}
+
+/**
+ * Behind a tunnel, DNS gives Cloudflare's addresses, not this server's: ask the hostname itself
+ * whether it reaches this Runix.
+ */
+async function reachesThisServer(hostname: string) {
+  for (const scheme of ["https", "http"]) {
+    try {
+      const response = await fetch(`${scheme}://${hostname}/.well-known/runix-instance`, { signal: AbortSignal.timeout(4000) });
+      if ((await response.text()).trim() === INSTANCE) return true;
+    } catch {
+      // Try the next scheme.
+    }
+  }
+  return false;
 }
 
 /** Whether a domain's DNS already reaches this server. */
 async function dnsStatus(resolver: Resolver, hostname: string, server: string[]): Promise<DnsStatus> {
   const found = await addresses(resolver, hostname);
+  if (runixMode === "tunnel") {
+    if (!found.length) return { status: "missing", addresses: found };
+    return { status: await reachesThisServer(hostname) ? "ok" : "elsewhere", addresses: found };
+  }
   if (!server.length) return { status: "unknown", addresses: found };
   if (!found.length) return { status: "missing", addresses: found };
   return { status: found.some(address => server.includes(address)) ? "ok" : "elsewhere", addresses: found };
 }
 
 export function registerDomains(app: FastifyInstance, redis: ReturnType<typeof createRedisClient>) {
+  app.get("/internal/instance", async (_req, reply) => reply.header("Cache-Control", "no-store").type("text/plain").send(INSTANCE));
+
   // Caddy asks before it requests a certificate for a hostname it has not seen before.
   app.get<{ Querystring: { domain?: string } }>("/internal/tls", async (req, reply) => {
     const hostname = (req.query.domain || "").toLowerCase();
@@ -128,12 +155,15 @@ export function registerDomains(app: FastifyInstance, redis: ReturnType<typeof c
       };
     }));
     reply.header("Cache-Control", "no-store");
+    const tunnel = runixMode === "tunnel" ? await tunnelId() : null;
     return {
       domains,
-      // What the DNS records should point to, for the instructions in the dashboard.
+      // What the DNS records should point to, for the instructions in the dashboard. Behind a
+      // tunnel a domain is a proxied CNAME to the tunnel (and a public hostname of the tunnel).
       target: {
+        mode: runixMode,
         addresses: server,
-        cname: baseDomain === "localhost" ? null : `${project.slug}.${baseDomain}`,
+        cname: tunnel ? `${tunnel}.cfargotunnel.com` : baseDomain === "localhost" ? null : `${project.slug}.${baseDomain}`,
       },
     };
   });

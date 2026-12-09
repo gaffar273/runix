@@ -1,59 +1,31 @@
+# Public mode: this server has a public IP and Caddy gets HTTPS certificates for the dashboard,
+# every project host and every custom domain. Caddyfile.http is the LAN / tunnel variant.
 {
 	on_demand_tls {
 		ask http://127.0.0.1:4081/internal/tls
 	}
+	servers {$RUNIX_ORIGIN_BIND:127.0.0.1}:8081 {
+		# The tunnel connector says how the visitor connected (X-Forwarded-Proto: https).
+		trusted_proxies static private_ranges
+	}
 }
+
+import runix-common.caddy
 
 http://127.0.0.1:4081 {
 	bind 127.0.0.1
 	handle /internal/tls {
-		reverse_proxy 127.0.0.1:4000 {
+		reverse_proxy {$RUNIX_API_UPSTREAM:127.0.0.1:4000} {
 			header_up Authorization "Bearer {$RUNIX_API_KEY}"
 		}
 	}
 	respond 404
 }
 
-(compress) {
-	# Compress text responses. Event streams are left alone so live logs are not buffered.
-	encode {
-		zstd
-		gzip
-		match {
-			# One value per line; repeated header matchers are OR'd.
-			header Content-Type text/html*
-			header Content-Type text/css*
-			header Content-Type text/plain*
-			header Content-Type text/javascript*
-			header Content-Type application/javascript*
-			header Content-Type application/json*
-			header Content-Type application/xml*
-			header Content-Type image/svg+xml*
-			header Content-Type application/wasm*
-		}
-	}
-}
-
 {$RUNIX_BASE_DOMAIN:localhost} {
 	import compress
-	header {
-		Strict-Transport-Security "max-age=31536000"
-		X-Content-Type-Options nosniff
-		X-Frame-Options DENY
-		Referrer-Policy strict-origin-when-cross-origin
-		-Server
-	}
-	handle /webhooks/github {
-		reverse_proxy 127.0.0.1:4000
-	}
-	handle_path /api/* {
-		reverse_proxy 127.0.0.1:4000
-	}
-	# The dashboard is public files; every API call needs a signed-in account or an API key.
-	handle {
-		root * /srv/runix/apps/web/dist
-		file_server
-	}
+	header Strict-Transport-Security "max-age=31536000"
+	import dashboard
 }
 
 # Project hosts and custom domains: HTTP goes to HTTPS. Caddy answers ACME HTTP challenges first.
@@ -68,5 +40,5 @@ https:// {
 	import compress
 	header -Server
 	# WebSockets and server-sent events pass straight through to the Runix proxy.
-	reverse_proxy 127.0.0.1:8080
+	reverse_proxy {$RUNIX_PROXY_UPSTREAM:127.0.0.1:8080}
 }

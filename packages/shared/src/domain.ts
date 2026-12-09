@@ -1,9 +1,27 @@
 export const baseDomain = (process.env.RUNIX_BASE_DOMAIN || "localhost").toLowerCase();
 
+/**
+ * How visitors reach this server:
+ * - public: it has a public IP; Caddy gets HTTPS certificates itself.
+ * - lan:    plain HTTP on the local network (home server, laptop), no certificates.
+ * - tunnel: no public IP; a Cloudflare Tunnel carries traffic and HTTPS ends at Cloudflare.
+ */
+export type RunixMode = "public" | "lan" | "tunnel";
+export const runixMode: RunixMode = (["public", "lan", "tunnel"] as const)
+  .find(mode => mode === process.env.RUNIX_MODE?.trim().toLowerCase()) ?? "public";
+
+/** The port Caddy serves plain HTTP on, for URLs in LAN mode. */
+const httpPort = Number(process.env.RUNIX_HTTP_PORT) || 80;
+
+/** The scheme and optional port visitors use, for URLs of hostnames this server answers. */
+export function publicOrigin(hostname: string) {
+  return runixMode === "lan" ? `http://${hostname}${httpPort === 80 ? "" : `:${httpPort}`}` : `https://${hostname}`;
+}
+
 export function projectUrl(slug: string) {
-  return baseDomain === "localhost"
-    ? `http://${slug}.localhost:${process.env.PROXY_PORT || 8080}`
-    : `https://${slug}.${baseDomain}`;
+  // Local development: the proxy answers *.localhost directly, with no Caddy in front.
+  if (baseDomain === "localhost" && runixMode === "public") return `http://${slug}.localhost:${process.env.PROXY_PORT || 8080}`;
+  return publicOrigin(`${slug}.${baseDomain}`);
 }
 
 /** Redis key caching which project a custom domain serves ("" = not a custom domain). */

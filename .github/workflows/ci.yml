@@ -52,8 +52,11 @@ jobs:
           test -s apps/web/dist/index.html
           test -s apps/web/dist/runix-cli.tgz
 
-      - name: Check shell scripts
-        run: bash -n infra/install.sh
+      - name: Check shell scripts and the Compose file
+        run: |
+          bash -n infra/install.sh
+          for script in infra/docker/*.sh; do sh -n "$script"; done
+          docker compose config --quiet
 
       - name: Migrate a fresh database (twice, to prove migrations are re-runnable)
         run: |
@@ -72,6 +75,53 @@ jobs:
       - name: API log
         if: failure()
         run: cat api.log || true
+
+  images:
+    name: Docker images (amd64 + arm64)
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # Pushes to main publish the images that compose.yaml uses; pull requests only build them.
+    permissions:
+      contents: read
+      packages: write
+    env:
+      PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        if: env.PUBLISH == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Runix image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: runix
+          # Pull requests build amd64 only, which is enough to catch a broken Dockerfile.
+          platforms: ${{ env.PUBLISH == 'true' && 'linux/amd64,linux/arm64' || 'linux/amd64' }}
+          push: ${{ env.PUBLISH == 'true' }}
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/runix:latest
+            ghcr.io/${{ github.repository_owner }}/runix:${{ github.sha }}
+          cache-from: type=gha,scope=runix
+          cache-to: type=gha,scope=runix,mode=max
+      - name: Caddy image (dashboard and HTTPS)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: caddy
+          platforms: ${{ env.PUBLISH == 'true' && 'linux/amd64,linux/arm64' || 'linux/amd64' }}
+          push: ${{ env.PUBLISH == 'true' }}
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/runix-caddy:latest
+            ghcr.io/${{ github.repository_owner }}/runix-caddy:${{ github.sha }}
+          cache-from: type=gha,scope=runix-caddy
+          cache-to: type=gha,scope=runix-caddy,mode=max
 
   deploy:
     name: Deploy to the VM

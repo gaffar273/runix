@@ -3,3 +3,7 @@
 infra/Caddyfile text eol=lf
 infra/*.service text eol=lf
 *.sql text eol=lf
+infra/Caddyfile.* text eol=lf
+infra/*.caddy text eol=lf
+Dockerfile text eol=lf
+compose.yaml text eol=lf

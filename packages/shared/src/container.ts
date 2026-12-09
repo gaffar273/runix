@@ -8,6 +8,19 @@ const docker = promisify(execFile);
 
 export type ResourceLimits = { memory_limit_mb: number; cpu_limit: number | string; pids_limit: number };
 
+/**
+ * How Runix's own processes reach an app container.
+ * - host (default): Runix runs on the host (systemd), so it uses the port Docker publishes on loopback.
+ * - direct: Runix itself runs in Docker (docker compose) on the runix-apps network, where
+ *   loopback is its own container: it connects to the app container by name and container port.
+ */
+const direct = process.env.RUNIX_APP_NETWORK === "direct";
+
+/** The host to connect to for an app container. */
+export function appHost(containerName: string) {
+  return direct ? containerName : "127.0.0.1";
+}
+
 export async function ensureAppNetwork() {
   const inspect = () => docker("docker", ["network", "inspect", "--format", "{{.Driver}}", "runix-apps"]);
   let network;
@@ -70,9 +83,17 @@ export async function runContainer(name: string, image: string, port: number, en
   }
 }
 
+/**
+ * The port Runix connects to for an app container (see appHost): the loopback port Docker
+ * published, or with direct networking the container's own port.
+ */
 export async function mappedPort(name: string, containerPort?: number) {
   const { stdout } = await docker("docker", containerPort === undefined ? ["port", name] : ["port", name, String(containerPort)]);
-  const port = Number(stdout.trim().split("\n")[0].split(":").pop());
+  const line = stdout.trim().split("\n")[0];
+  // Without a container port the line reads "3000/tcp -> 127.0.0.1:49153".
+  const port = direct
+    ? containerPort ?? Number(line.split("/")[0])
+    : Number(line.split(":").pop());
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`Invalid mapped port for ${name}`);
   return port;
 }
@@ -106,9 +127,9 @@ export async function containerLogs(name: string, tail = 40) {
   }
 }
 
-function tcpProbe(port: number, timeoutMs: number) {
+function tcpProbe(host: string, port: number, timeoutMs: number) {
   return new Promise<boolean>((resolve) => {
-    const socket = createConnection({ host: "127.0.0.1", port });
+    const socket = createConnection({ host, port });
     let settled: NodeJS.Timeout;
     const finish = (ok: boolean) => {
       clearTimeout(settled);
@@ -123,9 +144,9 @@ function tcpProbe(port: number, timeoutMs: number) {
   });
 }
 
-function httpProbe(port: number, path: string) {
+function httpProbe(host: string, port: number, path: string) {
   return new Promise<string | true>((resolve) => {
-    const req = http.get({ host: "127.0.0.1", port, path, timeout: 2000, headers: { "User-Agent": "runix-healthcheck" } }, (res) => {
+    const req = http.get({ host, port, path, timeout: 2000, headers: { "User-Agent": "runix-healthcheck" } }, (res) => {
       res.resume();
       const status = res.statusCode ?? 0;
       resolve(status >= 200 && status < 400 ? true : `${path} answered HTTP ${status}`);
@@ -135,10 +156,10 @@ function httpProbe(port: number, path: string) {
   });
 }
 
-export async function waitForPort(port: number, timeoutMs = 15_000) {
+export async function waitForPort(host: string, port: number, timeoutMs = 15_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (await tcpProbe(port, deadline - Date.now())) return;
+    if (await tcpProbe(host, port, deadline - Date.now())) return;
     await delay(Math.max(0, Math.min(100, deadline - Date.now())));
   }
   throw new Error(`Container did not accept connections on port ${port} within ${Math.round(timeoutMs / 1000)}s`);
@@ -164,7 +185,8 @@ export async function waitForReady(name: string, port: number,
       throw new Error(`The app crashed while starting (Docker restarted it ${state.restarts} time${state.restarts === 1 ? "" : "s"}). See its output below.`);
     }
     if (!state.running) throw new Error(`The app exited while starting (exit code ${state.exitCode}). See its output below.`);
-    const result = healthCheckPath ? await httpProbe(port, healthCheckPath) : await tcpProbe(port, 1000);
+    const host = appHost(name);
+    const result = healthCheckPath ? await httpProbe(host, port, healthCheckPath) : await tcpProbe(host, port, 1000);
     if (result === true) return;
     lastProblem = typeof result === "string" ? result : `nothing is listening on the container port yet`;
     await delay(500);

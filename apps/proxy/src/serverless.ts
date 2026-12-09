@@ -1,9 +1,9 @@
 import { withServerlessProject } from "@runix/db";
 import type { createRedisClient } from "@runix/queue";
-import { changeContainerState, containerState, mappedPort, runContainer, waitForPort } from "@runix/shared/container";
+import { appHost, changeContainerState, containerState, mappedPort, runContainer, waitForPort } from "@runix/shared/container";
 
 export function serverlessResolver(redis: ReturnType<typeof createRedisClient>) {
-  const pending = new Map<string, Promise<number | null>>();
+  const pending = new Map<string, Promise<{ host: string; port: number } | null>>();
 
   type CachedRoute = { id?: string; startedAt?: string; port?: number };
 
@@ -19,7 +19,7 @@ export function serverlessResolver(redis: ReturnType<typeof createRedisClient>) 
       let state = await containerState(d.container_name);
       if (state?.running && d.status === "live" && cached?.id === d.id &&
           cached?.startedAt === state.startedAt && cached.port === d.port) {
-        return d.port as number;
+        return { host: appHost(d.container_name), port: d.port as number };
       }
       const internalPort = d.runtime_config?.port ?? d.container_port;
       if (!state) {
@@ -34,7 +34,7 @@ export function serverlessResolver(redis: ReturnType<typeof createRedisClient>) 
         if (restarted) state = await containerState(d.container_name);
         // Legacy deployments published a single port but did not snapshot their configuration.
         port = await mappedPort(d.container_name, d.runtime_config?.port);
-        await waitForPort(port);
+        await waitForPort(appHost(d.container_name), port);
       } catch (error) {
         if (restarted || d.status === "sleeping") {
           await changeContainerState("stop", d.container_name).catch(stopError =>
@@ -47,7 +47,7 @@ export function serverlessResolver(redis: ReturnType<typeof createRedisClient>) 
         await client.query("UPDATE deployments SET status = 'live', port = $1, updated_at = NOW() WHERE id = $2", [port, d.id]);
       }
       await redis.set(`runix:route:${slug}`, JSON.stringify({ version: 2, type: "serverless", id: d.id, startedAt: state?.startedAt, port }), { EX: 300 });
-      return port;
+      return { host: appHost(d.container_name), port };
     });
   }
 

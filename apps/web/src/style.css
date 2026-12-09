@@ -305,3 +305,8 @@ pre.commands { min-height: 0; margin: 0; padding: 10px 12px; border-radius: 8px;
 .toggle input { width: auto; margin-top: 3px; accent-color: var(--color-brand); }
 .toggle small { grid-column: 2; font-weight: 400; }
 .editor.nested { margin-top: 12px; }
+
+/* Cloudflare Tunnel */
+.steps { margin: 8px 0; padding-left: 20px; display: grid; gap: 8px; font-size: 13px; color: var(--color-fg-dim); }
+.steps ul { margin: 4px 0; padding-left: 18px; }
+.steps code { overflow-wrap: anywhere; }
