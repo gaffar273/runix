@@ -7,6 +7,7 @@ import { rm } from "node:fs/promises";
 import { removeContainer, removeImage } from "@runix/shared/container";
 import { domainKey, projectUrl } from "@runix/shared/domain";
 import { registerDomains } from "./domains.js";
+import { ensureTunnel, registerTunnel } from "./tunnel.js";
 import { registerGithub } from "./github.js";
 import { registerUploads, UPLOADS_ROOT } from "./uploads.js";
 import { activateDeployment, db, DeploymentError, GithubError, migrate } from "@runix/db";
@@ -32,6 +33,7 @@ registerRuntimeLogs(app);
 registerMetrics(app, redis);
 registerUploads(app, redis, (req, projectId) => canAccessProject(req.caller, projectId));
 registerDomains(app, redis);
+registerTunnel(app);
 
 app.setErrorHandler((error: FastifyError, req, reply) => {
   if (error instanceof DeploymentError) return reply.code(error.statusCode).send({ error: error.message });
@@ -303,7 +305,9 @@ app.get<{ Params: { id: string } }>("/deployments/:id/logs", { schema: { params:
 async function start() {
   await migrate();
   await redis.connect();
-  await app.listen({ port: Number(process.env.API_PORT) || 4000, host: "127.0.0.1" });
+  ensureTunnel().catch(error => app.log.error(error, "Could not start the tunnel connector"));
+  // Loopback behind Caddy on a host install; API_HOST=0.0.0.0 when Caddy runs in another container.
+  await app.listen({ port: Number(process.env.API_PORT) || 4000, host: process.env.API_HOST || "127.0.0.1" });
 }
 
 start().catch((error) => {

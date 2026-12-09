@@ -10,7 +10,7 @@ Status: ⬜ not started · 🟨 in progress · ✅ done
 | 0 | Auto-detect plain static sites | ✅ |
 | 1 | Custom domains | 🟨 |
 | 2 | Windows support | ✅ |
-| 3 | Run on any device: Docker Compose install, LAN mode, tunnels | ⬜ |
+| 3 | Run on any device: Docker Compose install, LAN mode, tunnels | 🟨 |
 | 4 | Auto-detect other languages (Python, Go, PHP, ...) | ⬜ |
 | 5 | One-click databases and backups | ⬜ |
 | 6 | Several servers from one dashboard (SSH) | ⬜ |
@@ -42,7 +42,13 @@ Serve a project at the user's own domain (`weather.example.com`), not only at `<
       or CNAME to the app URL), and whether DNS points to the server yet
 - [x] Docs in `infra/hosting.md`
 - [x] Tested locally: API validation, TLS approval, proxy routing, removal, DNS status
-- [ ] Test on the VPS with a real domain (certificate issued, site loads over HTTPS)
+- [x] Test on the VPS with a real domain (2026-12-09, runix.agslabs.tech): `runix-demo.agslabs.tech`
+      added to `weather` from the CLI as an admin went live at once; Let's Encrypt issued certificates
+      for it and for `www.runix-demo.agslabs.tech`; HTTP → HTTPS and www → domain both answer 308
+      with path and query kept; the page matches `weather.runix.agslabs.tech`. The dashboard showed
+      "points here" for both names.
+- [ ] TXT ownership check with a real domain: needs a non-admin account on the VPS (admins skip
+      the check). Record: `runix-verify.agslabs.tech` A → the VPS is in place for it.
 - [x] Prove domain ownership (TXT record) before a domain goes live: with accounts, one user could
       otherwise claim a domain that another user owns. Accounts that are not admins publish
       `_runix.<domain>` TXT `runix-verification=<token>`; admins' domains go live straight away.
@@ -78,18 +84,37 @@ Run Runix on a Windows 10/11 machine, both for development and as the host for t
 - [x] Test the full flow on Windows: install on Debian WSL2, create a project, deploy two releases,
       stream logs, roll back and verify the live response. Also tested with Windows-native dev services.
 
-## 3. Run on any device
+## 3. Run on any device 🟨
 
 Make Runix work on a laptop, home server or Raspberry Pi, not only on a VPS with a public IP.
+`RUNIX_MODE` (installer `--mode`) picks how visitors reach the machine: `public` (HTTPS
+certificates), `lan` (plain HTTP) or `tunnel` (Cloudflare Tunnel). Docs: "Run anywhere" in
+`infra/hosting.md`.
 
-- [ ] Docker Compose package: API, worker, proxy, dashboard, Caddy, Postgres, Redis in one `docker compose up`
-      (Linux, Windows, Mac)
-- [ ] LAN mode with no domain: apps at `http://<device-ip>:8080` or `http://<slug>.local`,
-      reachable from other devices on the same network
-- [ ] Tunnel mode: public HTTPS URLs from a machine with no public IP (Cloudflare Tunnel first,
-      Tailscale Funnel later), set up from the dashboard
-- [ ] Custom domains through the tunnel (with item 1)
-- [ ] ARM64 support (Raspberry Pi, Apple Silicon)
+- [x] Docker Compose package (`compose.yaml`, `Dockerfile`): init (generates secrets, prints the
+      setup key), Postgres, Redis, API, worker, proxy and Caddy in one `docker compose up -d --build`.
+      Runix in Docker reaches app containers by name on `runix-apps` (`RUNIX_APP_NETWORK=direct`)
+      instead of their loopback ports. Tested on Docker Engine in WSL2: static site from Git, Node
+      server uploaded with the CLI, WebSockets, serverless wake-up, rollback, changing mode and domain.
+      Not yet tried on Docker Desktop (Windows/macOS).
+- [x] LAN mode: plain HTTP (`infra/Caddyfile.http`); a bare IP opens the dashboard; apps at
+      `http://<slug>.<ip-with-dashes>.sslip.io`, which every device resolves without DNS setup
+      (instead of `<slug>.local`: mDNS names per app need host networking and do not work from
+      Docker). Installer `--mode lan` picks the domain itself. Tested from Windows against the WSL host.
+- [x] Tunnel mode, Cloudflare: the admin pastes a tunnel token in Settings → Cloudflare Tunnel;
+      Runix runs `cloudflared` (`runix-cloudflared`), shows its status and the public hostnames to
+      add, and restarts it with the API. Caddy serves every mode's tunnel origin on port 8081 and
+      trusts `X-Forwarded-Proto` only there. Tested with Cloudflare quick tunnels (Compose and host
+      install): apps answer through Cloudflare with `https`; the token API with real-format tokens.
+- [ ] Test the dashboard flow with a real named tunnel and token (needs a Cloudflare account)
+- [ ] Tailscale Funnel as a second tunnel option
+- [x] Custom domains through the tunnel (with item 1): the Domains page shows the proxied CNAME to
+      `<tunnel id>.cfargotunnel.com`; the domain check asks the domain itself
+      (`/.well-known/runix-instance`) because DNS gives Cloudflare's addresses. Tested end to end
+      through a quick tunnel.
+- [x] ARM64 support: CI builds and publishes `ghcr.io/gaffar273/runix` and `runix-caddy` for
+      linux/amd64 and linux/arm64 on every push to `main`; the installer already accepted aarch64.
+      arm64 images built and started under QEMU. Not yet run on a real Raspberry Pi.
 
 ## 4. Auto-detect other languages
 

@@ -7,6 +7,7 @@ import { copyTextToClipboard } from "./coolify/clipboard.js";
 import "./style.css";
 import { Account, AdminSettings, api, AuthGate, KeySettings, logout, runtimeLogsUrl, useMe } from "./auth.jsx";
 import { GithubReturn, GithubSettings, RepoPicker, slugify } from "./github.jsx";
+import { TunnelSettings } from "./tunnel.jsx";
 
 function ResourceLimitFields({ config, onChange, disabled }) {
   return <fieldset disabled={disabled}>
@@ -249,7 +250,7 @@ function Domains({ project }) {
     {data && data.domains.length === 0 && <p className="empty">No custom domains yet.</p>}
     {data?.domains.map(domain => <div className="domainRow" key={domain.hostname}>
       <div>
-        <a href={"https://" + domain.hostname} target="_blank" rel="noreferrer">{domain.hostname}</a>
+        <a href={(data.target.mode === "lan" ? "http://" : "https://") + domain.hostname} target="_blank" rel="noreferrer">{domain.hostname}</a>
         {domain.verified
           ? <small className={"dns dns-" + domain.dns.status}>
               {dnsLabels[domain.dns.status]}{domain.dns.status === "elsewhere" && `: ${domain.dns.addresses.join(", ")}`}
@@ -290,7 +291,28 @@ function Domains({ project }) {
       onChange={event => setRedirectWww(event.target.checked)} />Also redirect the www (or non-www) address to it</label>
     {error && <p role="alert">{error}</p>}
 
-    {target && <div className="dnsHelp">
+    {target?.mode === "tunnel" && <div className="dnsHelp">
+      <h3>DNS setup (Cloudflare Tunnel)</h3>
+      <p className="empty">This server is reached through a Cloudflare Tunnel, so the domain must be on Cloudflare,
+        in the same account as the tunnel. In the tunnel's settings (Zero Trust → Networks → Tunnels → Public hostnames),
+        add the domain with the same service as the other hostnames. Cloudflare creates its DNS record; otherwise create it
+        yourself, proxied (orange cloud):</p>
+      {target.cname
+        ? <table>
+            <thead><tr><th>Type</th><th>Name</th><th>Value</th><th>Proxy</th></tr></thead>
+            <tbody><tr><td>CNAME</td><td><code>app</code> or <code>@</code></td><td><code>{target.cname}</code></td><td>Proxied</td></tr></tbody>
+          </table>
+        : <p className="empty">The tunnel is not set up yet: an admin adds it under Settings → Cloudflare Tunnel.</p>}
+      <p className="empty">Redirecting the www address? Add it as a public hostname of the tunnel too.
+        HTTPS is handled by Cloudflare.</p>
+    </div>}
+    {target?.mode === "lan" && <div className="dnsHelp">
+      <h3>DNS setup (local network)</h3>
+      <p className="empty">This server runs in LAN mode: it serves plain HTTP to devices on its network. Point the domain
+        at this machine's local IP address (an <code>A</code> record, or an entry in your router's DNS or a device's
+        hosts file).</p>
+    </div>}
+    {target && target.mode !== "tunnel" && target.mode !== "lan" && <div className="dnsHelp">
       <h3>DNS setup</h3>
       <p className="empty">At your domain provider, create one of these records, then wait for DNS to update
         (usually a few minutes). HTTPS is set up automatically on the first visit.</p>
@@ -840,7 +862,7 @@ function Dashboard() {
       <UserMenu />
     </header>
     <main><GithubReturn />{error && <p role="alert">{error} <button onClick={load}>Retry</button></p>}
-      {settings ? <><Account /><AdminSettings /><GithubSettings /><KeySettings /></> : creating ? <CreateProject onCancel={() => { location.hash = "overview"; }} onCreate={async p => { await load(); location.hash = "project/" + p.id; }} /> :
+      {settings ? <><Account /><AdminSettings /><GithubSettings /><TunnelSettings /><KeySettings /></> : creating ? <CreateProject onCancel={() => { location.hash = "overview"; }} onCreate={async p => { await load(); location.hash = "project/" + p.id; }} /> :
         project ? <Project key={project.id} project={project} page={page} detail={detail} refreshProjects={load} /> : projects ? <Workspace projects={projects} deploymentsOnly={deploymentsOnly} /> : !error && <p>Loading projects…</p>}
     </main></div></div>;
 }

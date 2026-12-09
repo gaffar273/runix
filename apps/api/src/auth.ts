@@ -63,7 +63,8 @@ function recordFailure(key: string) {
   if (failures.size > 10_000) failures.clear();
 }
 
-const PUBLIC = new Set(["GET /health", "POST /webhooks/github", "GET /auth/config", "POST /auth/login", "POST /auth/signup"]);
+const PUBLIC = new Set(["GET /health", "POST /webhooks/github", "GET /auth/config", "POST /auth/login", "POST /auth/signup",
+  "GET /internal/instance"]);
 const PROJECT_ROUTES = new Set(["/projects/:id", "/projects/:id/rollback", "/projects/:id/config", "/projects/:id/deployments",
   "/projects/:id/metrics", "/projects/:id/uploads", "/projects/:id/domains", "/projects/:id/domains/:hostname"]);
 const DEPLOYMENT_ROUTES = new Set(["/deployments/:id", "/deployments/:id/logs", "/deployments/:id/cancel", "/deployments/:id/runtime-logs"]);

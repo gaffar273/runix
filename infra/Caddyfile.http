@@ -1,0 +1,17 @@
+# LAN and tunnel mode: plain HTTP, no certificates.
+# - LAN: devices on the local network open http://<base domain> and http://<slug>.<base domain>.
+# - Tunnel: a Cloudflare Tunnel delivers traffic to port 8081; HTTPS ends at Cloudflare.
+# Caddyfile is the public-mode variant with HTTPS certificates.
+{
+	auto_https off
+	servers {$RUNIX_ORIGIN_BIND:127.0.0.1}:8081 {
+		# The tunnel connector says how the visitor connected (X-Forwarded-Proto: https).
+		trusted_proxies static private_ranges
+	}
+}
+
+import runix-common.caddy
+
+:{$RUNIX_HTTP_LISTEN_PORT:80} {
+	import plain_site
+}
