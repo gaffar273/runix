@@ -1,6 +1,6 @@
 import { serverlessResolver } from "./serverless.js";
 import { randomUUID } from "node:crypto";
-import { mappedPort } from "@runix/shared/container";
+import { appHost, mappedPort } from "@runix/shared/container";
 import http from "node:http";
 import net from "node:net";
 import { baseDomain, domainKey, projectSlug, redirectEntry, wwwCounterpart } from "@runix/shared/domain";
@@ -10,6 +10,8 @@ import { db } from "@runix/db";
 import { createRedisClient } from "@runix/queue";
 
 const PROXY_PORT = Number(process.env.PROXY_PORT) || 8080;
+// Loopback behind Caddy on a host install; 0.0.0.0 when Runix runs in Docker and Caddy is another container.
+const PROXY_HOST = process.env.PROXY_HOST || "127.0.0.1";
 const CACHE_TTL_SEC = 300;
 // The API drops a domain's cache entry when the domain is added or removed; this only bounds staleness.
 const DOMAIN_CACHE_TTL_SEC = 60;
@@ -40,7 +42,7 @@ function forwardedHeaders(req: http.IncomingMessage) {
 }
 
 type RouteTarget =
-  | { type: "server"; port: number }
+  | { type: "server"; host: string; port: number }
   | { type: "static"; staticDir: string };
 
 const MIME_TYPES: Record<string, string> = {
@@ -155,8 +157,8 @@ async function startProxy() {
   // verify persisted server routes before it forwards even the first request.
   const proxyInstance = randomUUID();
   async function serverlessRoute(slug: string, cached?: Parameters<typeof resolveServerless>[1]): Promise<RouteTarget | null> {
-    const port = await resolveServerless(slug, cached);
-    return port ? { type: "server", port } : null;
+    const upstream = await resolveServerless(slug, cached);
+    return upstream ? { type: "server", ...upstream } : null;
   }
 
   type HostAnswer = { slug: string } | { redirect: string } | null;
@@ -204,7 +206,8 @@ async function startProxy() {
       try {
         const target = JSON.parse(cached);
         if (target?.type === "serverless") return serverlessRoute(slug, target);
-        if (target?.verifiedBy === proxyInstance && target.type === "server" && Number.isInteger(target.port) && target.port > 0 && target.port <= 65535) {
+        if (target?.verifiedBy === proxyInstance && target.type === "server" && typeof target.host === "string" &&
+            Number.isInteger(target.port) && target.port > 0 && target.port <= 65535) {
           return target;
         }
         if (target?.type === "static" && typeof target.staticDir === "string" && path.isAbsolute(target.staticDir)) {
@@ -238,7 +241,7 @@ async function startProxy() {
       await db.query("UPDATE deployments SET port = $1 WHERE id = $2 AND container_name = $3 AND port IS NOT DISTINCT FROM $4",
         [port, deployment.id, deployment.container_name, deployment.port]);
     }
-    const target = { type: "server" as const, port };
+    const target = { type: "server" as const, host: appHost(deployment.container_name), port };
     const verified = JSON.stringify({ ...target, version: 2, id: deployment.id, verifiedBy: proxyInstance });
     // A deployment or rollback may have published a newer route during docker inspect.
     await redis.eval("if (redis.call('get',KEYS[1]) or '') == ARGV[1] then return redis.call('set',KEYS[1],ARGV[2],'EX',ARGV[3]) end",
@@ -295,11 +298,10 @@ async function startProxy() {
         return;
       }
 
-      const { port } = target;
       const proxyReq = http.request(
         {
-          hostname: "127.0.0.1",
-          port,
+          hostname: target.host,
+          port: target.port,
           path: req.url,
           method: req.method,
           // The original Host is kept, so apps build correct absolute URLs and cookies.
@@ -353,7 +355,7 @@ async function startProxy() {
     if (!target) return reject("404 Not Found");
     if (target.type !== "server") return reject("400 Bad Request");
 
-    const upstream = net.connect(target.port, "127.0.0.1");
+    const upstream = net.connect(target.port, target.host);
     upstream.setNoDelay(true);
     socket.setNoDelay(true);
     upstream.once("connect", () => {
@@ -386,7 +388,7 @@ async function startProxy() {
   server.requestTimeout = 0;
   server.keepAliveTimeout = 65_000;
 
-  server.listen(PROXY_PORT, "127.0.0.1", () => {
+  server.listen(PROXY_PORT, PROXY_HOST, () => {
     console.log(`Runix Proxy listening for *.${baseDomain} and custom domains on port ${PROXY_PORT}`);
   });
 

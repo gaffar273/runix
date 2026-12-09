@@ -7,6 +7,11 @@
 #
 # Options (each also readable from the environment variable in brackets):
 #   --domain NAME          Base domain; apps get <slug>.NAME               [RUNIX_DOMAIN]
+#   --mode MODE            How visitors reach this machine                 [RUNIX_MODE]
+#                            public (default): a public IP; HTTPS certificates from Let's Encrypt
+#                            lan: plain HTTP on the local network; --domain defaults to
+#                                 <this machine's IP>.sslip.io, which every device can resolve
+#                            tunnel: no public IP; connect a Cloudflare Tunnel in the dashboard
 #   --repo URL             Git repository to install from                  [RUNIX_REPO]
 #   --branch NAME          Branch to install                               [RUNIX_BRANCH]
 #   --dir PATH             Install directory (default /srv/runix)          [RUNIX_DIR]
@@ -20,6 +25,7 @@ REPO="${RUNIX_REPO:-https://github.com/gaffar273/runix.git}"
 BRANCH="${RUNIX_BRANCH:-main}"
 DIR="${RUNIX_DIR:-/srv/runix}"
 DOMAIN="${RUNIX_DOMAIN:-}"
+MODE="${RUNIX_MODE:-}"
 NODE_MAJOR=24
 MAKE_SWAP=1
 ASSUME_YES=0
@@ -42,6 +48,7 @@ usage() { sed -n '1d; /^#/!q; s/^# \{0,1\}//p' "$0" 2>/dev/null; exit 0; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --domain) DOMAIN="${2:-}"; shift 2 ;;
+    --mode) MODE="${2:-}"; shift 2 ;;
     # Accounts replaced the dashboard password; the option is accepted so older commands still run.
     --admin-password) warn "--admin-password is no longer used: create the admin account in the dashboard"; shift 2 ;;
     --repo) REPO="${2:-}"; shift 2 ;;
@@ -82,14 +89,24 @@ esac
 command -v systemctl >/dev/null && [ -d /run/systemd/system ] || die "systemd is required"
 case "$(uname -m)" in x86_64|aarch64|arm64) ;; *) die "Unsupported CPU architecture: $(uname -m)" ;; esac
 
-# A rerun keeps the domain from the existing configuration.
+# A rerun keeps the mode and the domain from the existing configuration.
+[ -n "$MODE" ] || MODE="$(env_value RUNIX_MODE)"
+MODE="${MODE:-public}"
+case "$MODE" in public|lan|tunnel) ;; *) die "--mode must be public, lan or tunnel" ;; esac
 [ -n "$DOMAIN" ] || DOMAIN="$(env_value RUNIX_BASE_DOMAIN)"
+if [ "$MODE" = lan ] && { [ -z "$DOMAIN" ] || [ "$DOMAIN" = localhost ]; }; then
+  # <ip>.sslip.io resolves to that IP on any device, with no DNS to set up.
+  lan_ip=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1)
+  [ -n "$lan_ip" ] || die "Could not find this machine's LAN address; pass --domain"
+  DOMAIN="$(printf '%s' "$lan_ip" | tr . -).sslip.io"
+fi
 [ -n "$DOMAIN" ] && [ "$DOMAIN" != localhost ] || DOMAIN="$(ask "Base domain for Runix (e.g. runix.example.com): ")" || true
 DOMAIN="$(printf '%s' "$DOMAIN" | tr '[:upper:]' '[:lower:]' | sed 's#^https\?://##; s#/.*$##')"
 [ -n "$DOMAIN" ] || die "A base domain is required: --domain runix.example.com"
 printf '%s' "$DOMAIN" | grep -Eq '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$' \
   || die "\"$DOMAIN\" is not a valid domain name (no scheme, port or path)"
-info "Domain: $DOMAIN (apps at https://<project>.$DOMAIN)"
+if [ "$MODE" = lan ]; then SCHEME=http; else SCHEME=https; fi
+info "Mode: $MODE. Domain: $DOMAIN (apps at $SCHEME://<project>.$DOMAIN)"
 
 saved_pg_port="$(env_value RUNIX_POSTGRES_PORT)"; saved_pg_port=${saved_pg_port:-5432}
 saved_cache_port="$(env_value RUNIX_REDIS_PORT)"; saved_cache_port=${saved_cache_port:-6379}
@@ -204,6 +221,11 @@ else
   sed -i "s/^RUNIX_BASE_DOMAIN=.*/RUNIX_BASE_DOMAIN=${DOMAIN}/" "$DIR/.env"
   info "Kept existing $DIR/.env"
 fi
+if grep -q '^RUNIX_MODE=' "$DIR/.env"; then
+  sed -i "s/^RUNIX_MODE=.*/RUNIX_MODE=${MODE}/" "$DIR/.env"
+else
+  echo "RUNIX_MODE=${MODE}" >> "$DIR/.env"
+fi
 chown "$RUNIX_USER:$RUNIX_USER" "$DIR/.env"
 chmod 600 "$DIR/.env"
 API_KEY="$(env_value RUNIX_API_KEY)"
@@ -216,6 +238,7 @@ umask 077
 cat > /etc/caddy/runix.env <<EOF
 RUNIX_BASE_DOMAIN=${DOMAIN}
 RUNIX_API_KEY=${API_KEY}
+RUNIX_MODE=${MODE}
 EOF
 umask 022
 chown root:root /etc/caddy/runix.env
@@ -252,14 +275,19 @@ curl -fsS http://127.0.0.1:4000/health >/dev/null 2>&1 \
   || die "The API did not become healthy. See: journalctl -u runix@api -n 50"
 info "API, worker and proxy are running"
 
-step "Configuring Caddy (HTTPS)"
+if [ "$MODE" = public ]; then step "Configuring Caddy (HTTPS)"; else step "Configuring Caddy (plain HTTP, $MODE mode)"; fi
 if [ -f /etc/caddy/Caddyfile ] && ! grep -q 'runix' /etc/caddy/Caddyfile; then
   cp /etc/caddy/Caddyfile "/etc/caddy/Caddyfile.before-runix.$(date +%Y%m%d%H%M%S)"
   info "Backed up the previous Caddyfile"
 fi
-sed -e "s#/srv/runix#${DIR}#g" "$DIR/infra/Caddyfile" > /etc/caddy/Caddyfile.new
-install -m 640 -o root -g caddy /etc/caddy/Caddyfile.new /etc/caddy/Caddyfile
-rm -f /etc/caddy/Caddyfile.new
+# Public mode gets certificates; LAN and tunnel mode serve plain HTTP (a tunnel ends HTTPS at Cloudflare).
+if [ "$MODE" = public ]; then caddyfile=Caddyfile; else caddyfile=Caddyfile.http; fi
+for pair in "$caddyfile:Caddyfile" "runix-common.caddy:runix-common.caddy"; do
+  source_file="${pair%%:*}"; target="/etc/caddy/${pair#*:}"
+  sed -e "s#/srv/runix#${DIR}#g" "$DIR/infra/$source_file" > "$target.new"
+  install -m 640 -o root -g caddy "$target.new" "$target"
+  rm -f "$target.new"
+done
 install -d /etc/systemd/system/caddy.service.d
 printf '[Service]\nEnvironmentFile=/etc/caddy/runix.env\n' > /etc/systemd/system/caddy.service.d/runix.conf
 systemctl daemon-reload
@@ -272,9 +300,15 @@ systemctl enable caddy >/dev/null 2>&1
 systemctl restart caddy
 info "Caddy is serving $DOMAIN and *.$DOMAIN"
 
-if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q 'Status: active'; then
-  ufw allow OpenSSH >/dev/null; ufw allow 80/tcp >/dev/null; ufw allow 443/tcp >/dev/null
-  info "Opened ports 22, 80 and 443 in ufw"
+# A tunnel needs no inbound ports at all; a LAN only plain HTTP.
+if [ "$MODE" != tunnel ] && command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q 'Status: active'; then
+  ufw allow OpenSSH >/dev/null; ufw allow 80/tcp >/dev/null
+  if [ "$MODE" = lan ]; then
+    info "Opened ports 22 and 80 in ufw"
+  else
+    ufw allow 443/tcp >/dev/null
+    info "Opened ports 22, 80 and 443 in ufw"
+  fi
 fi
 
 # ---------------------------------------------------------------------------------------------
@@ -284,9 +318,9 @@ wild_ip=$(getent ahostsv4 "runix-dns-check.$DOMAIN" 2>/dev/null | awk 'NR==1 {pr
 umask 077
 {
   echo "Runix credentials ($(date -u +%Y-%m-%dT%H:%M:%SZ))"
-  echo "Dashboard:       https://$DOMAIN"
+  echo "Dashboard:       $SCHEME://$DOMAIN"
   echo "Setup key:       $API_KEY   (also the server's root API key)"
-  echo "Webhook URL:     https://$DOMAIN/webhooks/github"
+  echo "Webhook URL:     $SCHEME://$DOMAIN/webhooks/github"
   echo "Webhook secret:  $WEBHOOK_SECRET"
 } > "$CREDENTIALS"
 umask 022
@@ -294,25 +328,49 @@ chmod 600 "$CREDENTIALS"
 
 printf '\n%s%sRunix is installed.%s\n\n' "$bold" "$green" "$reset"
 cat <<EOF
-  Dashboard     https://$DOMAIN
+  Dashboard     $SCHEME://$DOMAIN
   First visit   create the admin account there; it asks for this setup key:
   Setup key     ${bold}$API_KEY${reset}
   Saved to      $CREDENTIALS (root only, with the webhook secret)
 
+EOF
+case "$MODE" in
+  public)
+    cat <<EOF
   DNS records (at your DNS provider, pointing to this VM's public IP):
       A   $DOMAIN
       A   *.$DOMAIN
 EOF
-if [ -n "$dns_ip" ]; then echo "      $DOMAIN currently resolves to $dns_ip"; else warn "$DOMAIN does not resolve yet. HTTPS certificates are issued once it does."; fi
-[ -n "$wild_ip" ] || warn "*.$DOMAIN does not resolve yet. Add the wildcard record so projects get their own URLs."
-cat <<EOF
+    if [ -n "$dns_ip" ]; then echo "      $DOMAIN currently resolves to $dns_ip"; else warn "$DOMAIN does not resolve yet. HTTPS certificates are issued once it does."; fi
+    [ -n "$wild_ip" ] || warn "*.$DOMAIN does not resolve yet. Add the wildcard record so projects get their own URLs."
+    cat <<EOF
 
   Cloud firewall: allow inbound TCP 80 and 443 (AWS security group, GCP firewall rule,
   Azure NSG, ...). Keep every other port closed; Runix listens on localhost only.
+EOF
+    ;;
+  lan)
+    cat <<EOF
+  LAN mode: devices on this network open the dashboard and apps over plain HTTP
+  (http://<project>.$DOMAIN). Some routers block DNS answers that contain private addresses
+  ("DNS rebinding protection"); if the names do not resolve, allow sslip.io there, or pass
+  --domain with a name from your own local DNS. Port 80 must be reachable on the network.
+EOF
+    ;;
+  tunnel)
+    cat <<EOF
+  Tunnel mode: no inbound ports are needed. In the dashboard, Settings > Cloudflare Tunnel
+  shows how to create the tunnel and the public hostnames to add ($DOMAIN and
+  *.$DOMAIN, service http://localhost:8081). Until the tunnel is connected, open the
+  dashboard by this machine's IP address from the same network (http://<IP>).
+EOF
+    ;;
+esac
+cat <<EOF
 
   GitHub:        Settings > GitHub in the dashboard creates a GitHub App: private repositories
                  and deploys on every push, with no webhooks to set up by hand.
-  CLI:           npm install -g https://$DOMAIN/runix-cli.tgz, then runix login and runix deploy.
+  CLI:           npm install -g $SCHEME://$DOMAIN/runix-cli.tgz, then runix login and runix deploy.
   Logs:          journalctl -u runix@api -u runix@worker -u runix@proxy -u caddy -f
   Update:        run this installer again.
 EOF

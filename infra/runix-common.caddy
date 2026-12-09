@@ -1,0 +1,72 @@
+# Shared by Caddyfile (public mode: HTTPS certificates) and Caddyfile.http (LAN and tunnel mode).
+# Values come from the environment; the defaults suit a host install, where the API and the
+# proxy listen on loopback. In Docker Compose they are other containers (api:4000, proxy:8080).
+
+(compress) {
+	# Compress text responses. Event streams are left alone so live logs are not buffered.
+	encode {
+		zstd
+		gzip
+		match {
+			# One value per line; repeated header matchers are OR'd.
+			header Content-Type text/html*
+			header Content-Type text/css*
+			header Content-Type text/plain*
+			header Content-Type text/javascript*
+			header Content-Type application/javascript*
+			header Content-Type application/json*
+			header Content-Type application/xml*
+			header Content-Type image/svg+xml*
+			header Content-Type application/wasm*
+		}
+	}
+}
+
+# The dashboard, its API and the GitHub webhook.
+(dashboard) {
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+	handle /webhooks/github {
+		reverse_proxy {$RUNIX_API_UPSTREAM:127.0.0.1:4000}
+	}
+	handle_path /api/* {
+		reverse_proxy {$RUNIX_API_UPSTREAM:127.0.0.1:4000}
+	}
+	# The dashboard is public files; every API call needs a signed-in account or an API key.
+	handle {
+		root * {$RUNIX_WEB_ROOT:/srv/runix/apps/web/dist}
+		file_server
+	}
+}
+
+# Plain HTTP for every hostname: the dashboard on the base domain (or a bare IP address, so
+# `http://192.168.1.20` opens it on a LAN), apps and custom domains everywhere else.
+# Used on a LAN and behind a Cloudflare Tunnel, which ends HTTPS at Cloudflare.
+(plain_site) {
+	import compress
+	header -Server
+	# Lets Runix check that a custom domain reaches this server through a tunnel.
+	handle /.well-known/runix-instance {
+		rewrite * /internal/instance
+		reverse_proxy {$RUNIX_API_UPSTREAM:127.0.0.1:4000}
+	}
+	@dashboard expression `{http.request.host} == "{$RUNIX_BASE_DOMAIN:localhost}" || {http.request.host}.matches("^[0-9.]+$") || {http.request.host}.startsWith("[")`
+	handle @dashboard {
+		import dashboard
+	}
+	handle {
+		# WebSockets and server-sent events pass straight through to the Runix proxy.
+		reverse_proxy {$RUNIX_PROXY_UPSTREAM:127.0.0.1:8080}
+	}
+}
+
+# Where a Cloudflare Tunnel delivers traffic (http://localhost:8081, or http://caddy:8081 in
+# Docker Compose). It exists in every mode, so a tunnel can be added to any installation.
+:8081 {
+	bind {$RUNIX_ORIGIN_BIND:127.0.0.1}
+	import plain_site
+}

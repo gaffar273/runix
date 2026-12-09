@@ -1,0 +1,155 @@
+# Runix in Docker Compose: the whole platform with one command, on Linux, Windows (WSL2 or
+# Docker Desktop) and macOS, on amd64 and arm64 (Raspberry Pi 4/5, Apple Silicon).
+#
+#   docker compose up -d --build
+#   docker compose logs init        # the dashboard URL and the setup key
+#
+# Settings go in a .env file next to this one (see infra/hosting.md, "Docker Compose"):
+#   RUNIX_MODE         lan (default): plain HTTP on the local network
+#                      public: a public IP; Caddy gets HTTPS certificates
+#                      tunnel: no public IP; a Cloudflare Tunnel (Settings in the dashboard)
+#   RUNIX_BASE_DOMAIN  dashboard host; apps are <slug>.<base domain>. Default: localhost.
+#                      On a LAN, 192-168-1-20.sslip.io (your machine's IP, dashes) works on every device.
+#   RUNIX_HTTP_PORT / RUNIX_HTTPS_PORT   host ports (default 80 / 443)
+name: runix
+
+x-runix: &runix
+  image: ${RUNIX_IMAGE:-ghcr.io/gaffar273/runix}:${RUNIX_VERSION:-latest}
+  build:
+    context: .
+    target: runix
+  restart: unless-stopped
+  environment: &runix-env
+    RUNIX_MODE: ${RUNIX_MODE:-lan}
+    RUNIX_BASE_DOMAIN: ${RUNIX_BASE_DOMAIN:-localhost}
+    RUNIX_HTTP_PORT: ${RUNIX_HTTP_PORT:-80}
+    # A tunnel connector joins the edge network and reaches Caddy there.
+    RUNIX_TUNNEL_NETWORK: runix-edge
+    RUNIX_TUNNEL_ORIGIN: http://caddy:8081
+    RUNIX_JANITOR_INTERVAL_HOURS: ${RUNIX_JANITOR_INTERVAL_HOURS:-}
+  volumes:
+    # Runix builds and runs apps with this machine's Docker. Access to it is root-equivalent:
+    # deploy repositories you trust, and give accounts only to people you trust.
+    - /var/run/docker.sock:/var/run/docker.sock
+    - secrets:/secrets:ro
+    - data:/srv/runix/data
+    - builds:/srv/runix/tmp
+  depends_on: &runix-deps
+    init:
+      condition: service_completed_successfully
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  networks:
+    - internal
+    # App containers are on runix-apps; the proxy connects to them by name.
+    - apps
+
+services:
+  init:
+    <<: *runix
+    command: ["init"]
+    restart: "no"
+    volumes:
+      - secrets:/secrets
+    depends_on: {}
+    networks: []
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: runix
+      POSTGRES_DB: runix
+      POSTGRES_PASSWORD_FILE: /secrets/postgres-password
+    volumes:
+      - secrets:/secrets:ro
+      - postgres:/var/lib/postgresql/data
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U runix -d runix"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    networks: [internal]
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    volumes:
+      - redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    networks: [internal]
+
+  api:
+    <<: *runix
+    command: ["api"]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:4000/health"]
+      interval: 10s
+      timeout: 5s
+      start_period: 60s
+      retries: 6
+
+  worker:
+    <<: *runix
+    command: ["worker"]
+    # The worker hands an interrupted build back to the queue; give it time to do so.
+    stop_grace_period: 2m
+
+  proxy:
+    <<: *runix
+    command: ["proxy"]
+
+  caddy:
+    image: ${RUNIX_IMAGE:-ghcr.io/gaffar273/runix}-caddy:${RUNIX_VERSION:-latest}
+    build:
+      context: .
+      target: caddy
+    restart: unless-stopped
+    environment:
+      RUNIX_MODE: ${RUNIX_MODE:-lan}
+      RUNIX_BASE_DOMAIN: ${RUNIX_BASE_DOMAIN:-localhost}
+      RUNIX_API_UPSTREAM: api:4000
+      RUNIX_PROXY_UPSTREAM: proxy:8080
+      # The tunnel origin (8081) is reachable on the Compose networks only, never published.
+      RUNIX_ORIGIN_BIND: 0.0.0.0
+    ports:
+      - "${RUNIX_HTTP_PORT:-80}:80"
+      - "${RUNIX_HTTPS_PORT:-443}:443"
+      - "${RUNIX_HTTPS_PORT:-443}:443/udp"
+    volumes:
+      - secrets:/secrets:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+      proxy:
+        condition: service_started
+    networks: [internal, edge]
+
+volumes:
+  secrets:
+  postgres:
+  redis:
+  data:
+  builds:
+  caddy_data:
+  caddy_config:
+
+networks:
+  internal:
+  # Fixed names: Runix starts app containers and the tunnel connector on these networks itself.
+  apps:
+    name: runix-apps
+  edge:
+    name: runix-edge
