@@ -17,6 +17,11 @@ type Build = { status: string; build_logs: string; error_message?: string };
 type Metrics = { container: { cpuPercent: number; memoryUsage: string; memoryLimit: string } | null;
   proxy: { requests: number; errors: number; avgLatencyMs: number | null } };
 type Link = { projectId: string; slug: string; apiUrl: string };
+type Dns = { status: "ok" | "elsewhere" | "missing" | "unknown"; addresses: string[] };
+type Domain = { hostname: string; verified: boolean; taken: boolean; dns: Dns;
+  verification: { type: string; name: string; value: string } | null;
+  www: { hostname: string; redirect: boolean; blocked: boolean; dns: Dns | null } | null };
+type DomainList = { domains: Domain[]; target: { addresses: string[]; cname: string | null } };
 
 const run = promisify(execFile);
 const directory = path.join(homedir(), ".runix");
@@ -31,7 +36,11 @@ const usage = `Usage:
   runix projects
   runix logs <slug>
   runix rollback <slug> <deployment_id>
-  runix metrics <slug>`;
+  runix metrics <slug>
+  runix domains list <slug>                        Custom domains and whether they are live
+  runix domains add <slug> <hostname> [--www]      --www also redirects the www (or non-www) address
+  runix domains remove <slug> <hostname>
+  runix domains www <slug> <hostname> on|off       Turn that www redirect on or off`;
 
 async function request(config: Config, route: string, options: { method?: string; json?: object; body?: Buffer; type?: string } = {}) {
   const { json, body } = options;
@@ -315,6 +324,78 @@ async function deployFolder(config: Config, dir: string, values: { name?: string
   console.log("\nLive at " + project.url);
 }
 
+// ---------------------------------------------------------------------------------------------
+// Custom domains
+
+const dnsLabels: Record<Dns["status"], string> = {
+  ok: "points here", elsewhere: "points to another server", missing: "no record yet", unknown: "not checked",
+};
+
+const dnsLabel = (dns: Dns) => dnsLabels[dns.status] + (dns.status === "elsewhere" ? ` (${dns.addresses.join(", ")})` : "");
+
+/** The records a domain needs at its DNS provider, as the dashboard lists them. */
+function printDnsSetup(target: DomainList["target"]) {
+  if (!target.addresses.length && !target.cname) return;
+  console.log("\nPoint the domain at this server with one of these records:");
+  for (const address of target.addresses) console.log(`  ${(address.includes(":") ? "AAAA" : "A").padEnd(6)}${address}`);
+  if (target.cname) console.log(`  ${"CNAME".padEnd(6)}${target.cname}   (subdomains only, not the root domain)`);
+  console.log("Redirecting the www address? Create the same record for it too.");
+}
+
+function printVerification(domain: Pick<Domain, "hostname" | "verification">) {
+  if (!domain.verification) return;
+  const { type, name, value } = domain.verification;
+  console.log(`\n${domain.hostname} is not served until you prove you own it. Create this DNS record:`);
+  console.log(`  ${type}  ${name}  "${value}"`);
+  console.log("Then run runix domains list to check again.");
+}
+
+async function domains(config: Config, args: string[]) {
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { www: { type: "boolean" } } });
+  const [action, slug, host, toggle] = positionals;
+  const expected: Record<string, number> = { list: 2, add: 3, remove: 3, www: 4 };
+  if (!(action in expected) || positionals.length !== expected[action] || (values.www && action !== "add")) throw new Error(usage);
+  const project = (await list(config)).find(item => item.slug === slug);
+  if (!project) throw new Error("Unknown project: " + slug);
+  const route = "/projects/" + project.id + "/domains";
+  const fetchList = async () => await (await request(config, route)).json() as DomainList;
+
+  if (action === "list") {
+    const { domains: found, target } = await fetchList();
+    if (!found.length) return console.log(`No custom domains for ${slug}. Add one with runix domains add ${slug} <hostname>.`);
+    console.table(found.map(domain => ({
+      domain: domain.hostname,
+      status: domain.verified ? "live" : domain.taken ? "taken by another project" : "waiting for TXT record",
+      dns: dnsLabel(domain.dns),
+      www: !domain.www?.redirect ? "" : domain.www.blocked
+        ? `${domain.www.hostname}: its own domain, not redirected`
+        : !domain.verified ? `${domain.www.hostname} will redirect here once live`
+        : `${domain.www.hostname} redirects here` + (domain.www.dns ? ` (DNS: ${dnsLabel(domain.www.dns)})` : ""),
+    })));
+    for (const domain of found) if (!domain.taken) printVerification(domain);
+    if (found.some(domain => domain.dns.status !== "ok")) printDnsSetup(target);
+    return;
+  }
+
+  if (action === "add") {
+    const added = await (await request(config, route, { json: { hostname: host, redirectWww: Boolean(values.www) } })).json() as
+      Pick<Domain, "hostname" | "verified" | "verification"> & { redirectWww: boolean };
+    console.log(`Added ${added.hostname} to ${slug}` + (added.verified ? "." : ", waiting for proof of ownership."));
+    printVerification(added);
+    printDnsSetup((await fetchList()).target);
+    return;
+  }
+
+  const domainRoute = route + "/" + encodeURIComponent(host.toLowerCase());
+  if (action === "remove") {
+    await request(config, domainRoute, { method: "DELETE" });
+    return console.log(`Removed ${host} from ${slug}. It stops serving within a minute.`);
+  }
+  if (toggle !== "on" && toggle !== "off") throw new Error(usage);
+  await request(config, domainRoute, { method: "PATCH", json: { redirectWww: toggle === "on" } });
+  console.log(`The www redirect for ${host} is ${toggle}.`);
+}
+
 async function main() {
   const [command, ...args] = process.argv.slice(2);
   if (!command || command === "--help" || command === "-h" || command === "help") return console.log(usage);
@@ -347,6 +428,8 @@ async function main() {
     await writeLink(dir, { projectId: project.id, slug: project.slug, apiUrl: config.apiUrl });
     return console.log(`Linked ${dir} to ${project.slug}. Run runix deploy there to upload it.`);
   }
+
+  if (command === "domains") return domains(config, args);
 
   const arity: Record<string, number> = { projects: 0, redeploy: 1, logs: 1, rollback: 2, metrics: 1 };
   if (!(command in arity)) throw new Error(`Unknown command: ${command}\n\n${usage}`);
