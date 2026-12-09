@@ -27,7 +27,7 @@ A repository with no Dockerfile and no package.json, but with an `index.html` at
 
 - [x] `isPlainStaticSite()` in `apps/worker/src/static.ts`
 - [x] Worker switches the project to static mode and says so in the build log
-- [ ] Commit, and update the VPS
+- [x] Commit, and update the VPS (commit `f184dab`; deployed)
 
 ## 1. Custom domains 🟨
 
@@ -49,7 +49,13 @@ Serve a project at the user's own domain (`weather.example.com`), not only at `<
       Several projects can wait on one hostname and the first to verify gets it
       (`015_domain_verification.sql`). Tested locally against a scratch database. The TXT lookup
       itself still needs a test with a real domain.
-- [ ] Redirect `www.` to the main domain (optional per domain)
+- [x] Redirect `www.` to the main domain (optional per domain): a checkbox per domain makes Runix
+      also answer on its www/apex counterpart (`www.example.com` ↔ `example.com`) with a 308 to the
+      domain, keeping path, query and scheme. The proxy does the redirect, so it also works behind a
+      tunnel (item 3). The counterpart gets a certificate only once the main domain is verified, and a
+      counterpart served as a domain of its own wins (`016_domain_www_redirect.sql`). Tested locally
+      against a scratch database: TLS approval, redirects, toggling, conflicts, pending domains and
+      other accounts being refused. A real certificate for the www name still needs the VPS test above.
 - [ ] Domains in the CLI (`runix domains add/list/remove`)
 
 ## 2. Windows support ✅
@@ -118,6 +124,6 @@ Deploy Python, Go, PHP, Ruby, Java, ... repositories with no Dockerfile.
 
 ## 9. Teams and roles
 
-- [ ] User accounts instead of one admin password and API keys
+- [x] User accounts instead of one admin password and API keys (commit `1bcfa23`)
 - [ ] Roles: owner, admin, developer, viewer
 - [ ] Projects per team

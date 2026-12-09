@@ -30,6 +30,22 @@ export function normalizeCustomDomain(input: string) {
   return hostname;
 }
 
+/**
+ * The www/apex counterpart of a custom domain: www.example.com for example.com and the other way
+ * round. Null when there is none that could be used (www.com has no apex to redirect).
+ */
+export function wwwCounterpart(hostname: string) {
+  const counterpart = hostname.startsWith("www.") ? hostname.slice(4) : `www.${hostname}`;
+  try {
+    return normalizeCustomDomain(counterpart);
+  } catch {
+    return null;
+  }
+}
+
+/** Cached proxy answer for a hostname that redirects to `target` (slugs never contain ":"). */
+export const redirectEntry = (target: string) => `redirect:${target}`;
+
 export function projectSlug(hostname: string) {
   if (!hostname.endsWith(`.${baseDomain}`)) return null;
   const slug = hostname.slice(0, -(baseDomain.length + 1));
