@@ -56,7 +56,10 @@ Serve a project at the user's own domain (`weather.example.com`), not only at `<
       counterpart served as a domain of its own wins (`016_domain_www_redirect.sql`). Tested locally
       against a scratch database: TLS approval, redirects, toggling, conflicts, pending domains and
       other accounts being refused. A real certificate for the www name still needs the VPS test above.
-- [ ] Domains in the CLI (`runix domains add/list/remove`)
+- [x] Domains in the CLI: `runix domains list/add/remove <slug> ...`, plus `runix domains www <slug>
+      <hostname> on|off` for the redirect. `add` and `list` print the TXT record a pending domain needs and
+      the A/AAAA/CNAME records for the server. Tested against a scratch API, including another account
+      being refused and error messages.
 
 ## 2. Windows support ✅
 
