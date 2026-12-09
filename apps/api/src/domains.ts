@@ -3,7 +3,7 @@ import { Resolver } from "node:dns/promises";
 import type { FastifyInstance } from "fastify";
 import { db } from "@runix/db";
 import type { createRedisClient } from "@runix/queue";
-import { baseDomain, domainKey, normalizeCustomDomain, projectSlug } from "@runix/shared/domain";
+import { baseDomain, domainKey, normalizeCustomDomain, projectSlug, wwwCounterpart } from "@runix/shared/domain";
 
 const uuidParams = { type: "object", properties: { id: { type: "string", format: "uuid" } } };
 
@@ -41,11 +41,33 @@ export function registerDomains(app: FastifyInstance, redis: ReturnType<typeof c
     const result = slug
       ? await db.query("SELECT 1 FROM projects WHERE slug = $1", [slug])
       : await db.query("SELECT 1 FROM domains WHERE hostname = $1 AND verified_at IS NOT NULL", [hostname]);
-    return reply.code(result.rowCount ? 200 : 403).send();
+    if (result.rowCount) return reply.code(200).send();
+    // The www/apex counterpart of a verified domain that redirects it gets a certificate too.
+    const counterpart = slug ? null : wwwCounterpart(hostname);
+    const redirect = counterpart && await db.query(
+      "SELECT 1 FROM domains WHERE hostname = $1 AND verified_at IS NOT NULL AND redirect_www", [counterpart]);
+    return reply.code(redirect && redirect.rowCount ? 200 : 403).send();
   });
 
-  /** Drops cached proxy answers for a hostname, so a change is served straight away. */
-  const forget = (hostname: string) => redis.del(domainKey(hostname)).catch(() => {});
+  /**
+   * Drops cached proxy answers for a hostname and its www/apex counterpart, so a change is
+   * served straight away.
+   */
+  const forget = (hostname: string) => {
+    const counterpart = wwwCounterpart(hostname);
+    return redis.del(counterpart ? [domainKey(hostname), domainKey(counterpart)] : [domainKey(hostname)]).catch(() => {});
+  };
+
+  /**
+   * Why `hostname` cannot redirect its www/apex counterpart to itself, or null when it can.
+   * The counterpart must not be served as a domain of its own: that would take precedence anyway.
+   */
+  async function redirectProblem(hostname: string) {
+    const counterpart = wwwCounterpart(hostname);
+    if (!counterpart) return { code: 400, error: `${hostname} has no www or apex counterpart to redirect` };
+    const { rowCount } = await db.query("SELECT 1 FROM domains WHERE hostname = $1 AND verified_at IS NOT NULL", [counterpart]);
+    return rowCount ? { code: 409, error: `${counterpart} is already served as a domain; remove it first` } : null;
+  }
 
   /**
    * Marks a domain verified for a project and drops the other projects' pending claims on it.
@@ -76,13 +98,17 @@ export function registerDomains(app: FastifyInstance, redis: ReturnType<typeof c
     const { rows: [project] } = await db.query("SELECT slug FROM projects WHERE id = $1", [req.params.id]);
     if (!project) return reply.code(404).send({ error: "Project not found" });
     const { rows } = await db.query(
-      `SELECT hostname, created_at, verified_at, verification_token FROM domains WHERE project_id = $1 ORDER BY created_at`,
+      `SELECT d.hostname, d.created_at, d.verified_at, d.verification_token, d.redirect_www,
+              EXISTS (SELECT 1 FROM domains other WHERE other.verified_at IS NOT NULL AND other.hostname =
+                CASE WHEN d.hostname LIKE 'www.%' THEN substr(d.hostname, 5) ELSE 'www.' || d.hostname END) AS counterpart_served
+       FROM domains d WHERE d.project_id = $1 ORDER BY d.created_at`,
       [req.params.id]);
     const resolver = new Resolver({ timeout: 3000, tries: 1 });
     const server = await serverAddresses(resolver);
     const domains = await Promise.all(rows.map(async row => {
       // Pending domains are checked on every listing, so the dashboard shows them going live.
       const ownership = row.verified_at ? "verified" : await checkOwnership(resolver, row.hostname, req.params.id, row.verification_token);
+      const counterpart = wwwCounterpart(row.hostname);
       return {
         hostname: row.hostname,
         created_at: row.created_at,
@@ -91,6 +117,14 @@ export function registerDomains(app: FastifyInstance, redis: ReturnType<typeof c
         taken: ownership === "taken",
         verification: ownership === "verified" ? null : verificationRecord(row.hostname, row.verification_token),
         dns: await dnsStatus(resolver, row.hostname, server),
+        // The www/apex counterpart, and whether it redirects here. `blocked`: it is served as a
+        // domain of its own, which wins over the redirect.
+        www: counterpart && {
+          hostname: counterpart,
+          redirect: row.redirect_www,
+          blocked: row.redirect_www && row.counterpart_served,
+          dns: row.redirect_www ? await dnsStatus(resolver, counterpart, server) : null,
+        },
       };
     }));
     reply.header("Cache-Control", "no-store");
@@ -104,9 +138,12 @@ export function registerDomains(app: FastifyInstance, redis: ReturnType<typeof c
     };
   });
 
-  app.post<{ Params: { id: string }; Body: { hostname: string } }>("/projects/:id/domains", { schema: {
+  app.post<{ Params: { id: string }; Body: { hostname: string; redirectWww?: boolean } }>("/projects/:id/domains", { schema: {
     params: uuidParams,
-    body: { type: "object", required: ["hostname"], properties: { hostname: { type: "string", maxLength: 300 } } },
+    body: { type: "object", required: ["hostname"], properties: {
+      hostname: { type: "string", maxLength: 300 },
+      redirectWww: { type: "boolean" },
+    } },
   } }, async (req, reply) => {
     let hostname: string;
     try {
@@ -119,14 +156,17 @@ export function registerDomains(app: FastifyInstance, redis: ReturnType<typeof c
       [hostname, req.params.id]);
     if (claims.some(claim => claim.project_id === req.params.id)) return reply.code(409).send({ error: `${hostname} is already added` });
     if (claims.length) return reply.code(409).send({ error: `${hostname} is already used by another project` });
+    const redirectWww = Boolean(req.body.redirectWww);
+    const problem = redirectWww && await redirectProblem(hostname);
+    if (problem) return reply.code(problem.code).send({ error: problem.error });
 
     // Admins run the server, so their domains go live straight away. Other accounts prove
     // ownership first, or they could take over a domain that someone else points here.
     const trusted = req.caller.admin;
     const token = trusted ? null : randomBytes(16).toString("hex");
     try {
-      await db.query("INSERT INTO domains (hostname, project_id, verification_token) VALUES ($1, $2, $3)",
-        [hostname, req.params.id, token]);
+      await db.query("INSERT INTO domains (hostname, project_id, verification_token, redirect_www) VALUES ($1, $2, $3, $4)",
+        [hostname, req.params.id, token, redirectWww]);
     } catch (error) {
       if ((error as { code?: string }).code === "23505") return reply.code(409).send({ error: `${hostname} is already added` });
       throw error;
@@ -138,12 +178,30 @@ export function registerDomains(app: FastifyInstance, redis: ReturnType<typeof c
     return reply.code(201).send({
       hostname,
       verified: trusted,
+      redirectWww,
       verification: token ? verificationRecord(hostname, token) : null,
     });
   });
 
+  const domainParams = { type: "object", properties: { id: { type: "string", format: "uuid" }, hostname: { type: "string" } } };
+
+  app.patch<{ Params: { id: string; hostname: string }; Body: { redirectWww: boolean } }>("/projects/:id/domains/:hostname", { schema: {
+    params: domainParams,
+    body: { type: "object", required: ["redirectWww"], properties: { redirectWww: { type: "boolean" } } },
+  } }, async (req, reply) => {
+    const hostname = req.params.hostname.toLowerCase();
+    const { rowCount } = await db.query("SELECT 1 FROM domains WHERE hostname = $1 AND project_id = $2", [hostname, req.params.id]);
+    if (!rowCount) return reply.code(404).send({ error: "Domain not found" });
+    const problem = req.body.redirectWww && await redirectProblem(hostname);
+    if (problem) return reply.code(problem.code).send({ error: problem.error });
+    await db.query("UPDATE domains SET redirect_www = $1 WHERE hostname = $2 AND project_id = $3",
+      [req.body.redirectWww, hostname, req.params.id]);
+    await forget(hostname);
+    return { hostname, redirectWww: req.body.redirectWww };
+  });
+
   app.delete<{ Params: { id: string; hostname: string } }>("/projects/:id/domains/:hostname", { schema: {
-    params: { type: "object", properties: { id: { type: "string", format: "uuid" }, hostname: { type: "string" } } },
+    params: domainParams,
   } }, async (req, reply) => {
     const hostname = req.params.hostname.toLowerCase();
     const result = await db.query("DELETE FROM domains WHERE hostname = $1 AND project_id = $2", [hostname, req.params.id]);

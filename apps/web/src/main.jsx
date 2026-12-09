@@ -194,6 +194,7 @@ const dnsLabels = {
 function Domains({ project }) {
   const [data, setData] = useState(null);
   const [hostname, setHostname] = useState("");
+  const [redirectWww, setRedirectWww] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -208,8 +209,18 @@ function Domains({ project }) {
     setBusy(true);
     setError("");
     try {
-      await api("/projects/" + project.id + "/domains", "POST", { hostname });
+      await api("/projects/" + project.id + "/domains", "POST", { hostname, redirectWww });
       setHostname("");
+      await load();
+    } catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  }
+
+  async function setRedirect(name, enabled) {
+    setBusy(true);
+    setError("");
+    try {
+      await api("/projects/" + project.id + "/domains/" + encodeURIComponent(name), "PATCH", { redirectWww: enabled });
       await load();
     } catch (err) { setError(err.message); }
     finally { setBusy(false); }
@@ -255,6 +266,17 @@ function Domains({ project }) {
           </table>
           <button type="button" className="quiet" disabled={busy} onClick={load}>Check again</button>
         </div>}
+        {domain.www && !domain.taken && <label className="logFollow wwwToggle">
+          <input type="checkbox" checked={domain.www.redirect} disabled={busy}
+            onChange={event => setRedirect(domain.hostname, event.target.checked)} />
+          Redirect <code>{domain.www.hostname}</code> here
+        </label>}
+        {domain.www?.redirect && (domain.www.blocked
+          ? <small className="dns dns-elsewhere">{domain.www.hostname} is served as a domain of its own, so it is not redirected</small>
+          : domain.verified && domain.www.dns && <small className={"dns dns-" + domain.www.dns.status}>
+              {domain.www.hostname}: {dnsLabels[domain.www.dns.status]}
+              {domain.www.dns.status === "elsewhere" && `: ${domain.www.dns.addresses.join(", ")}`}
+            </small>)}
       </div>
       <button type="button" className="quiet" disabled={busy} onClick={() => remove(domain.hostname)}>Remove</button>
     </div>)}
@@ -264,6 +286,8 @@ function Domains({ project }) {
         onChange={event => setHostname(event.target.value)} /></label>
       <button disabled={busy}>Add domain</button>
     </form>
+    <label className="logFollow wwwToggle"><input type="checkbox" checked={redirectWww} disabled={busy}
+      onChange={event => setRedirectWww(event.target.checked)} />Also redirect the www (or non-www) address to it</label>
     {error && <p role="alert">{error}</p>}
 
     {target && <div className="dnsHelp">
@@ -280,6 +304,8 @@ function Domains({ project }) {
           {target.cname && <tr><td>CNAME</td><td><code>app</code></td><td><code>{target.cname}</code></td><td>Subdomains only, not the root domain</td></tr>}
         </tbody>
       </table>
+      <p className="empty">Redirecting the www address? Create the same record for it too
+        (for example <code>www</code> next to <code>@</code>).</p>
       <p className="empty">Using Cloudflare? Set the record to “DNS only” (grey cloud) until the domain shows “DNS points here”.</p>
     </div>}
   </section>;

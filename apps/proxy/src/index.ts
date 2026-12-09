@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mappedPort } from "@runix/shared/container";
 import http from "node:http";
 import net from "node:net";
-import { baseDomain, domainKey, projectSlug } from "@runix/shared/domain";
+import { baseDomain, domainKey, projectSlug, redirectEntry, wwwCounterpart } from "@runix/shared/domain";
 import path from "node:path";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { db } from "@runix/db";
@@ -159,19 +159,43 @@ async function startProxy() {
     return port ? { type: "server", port } : null;
   }
 
-  /** The project slug for a request's Host: <slug>.<base domain>, or a custom domain. */
-  async function resolveSlug(hostHeader: string | undefined): Promise<string | null> {
+  type HostAnswer = { slug: string } | { redirect: string } | null;
+  const answerOf = (entry: string): HostAnswer => entry.startsWith(redirectEntry(""))
+    ? { redirect: entry.slice(redirectEntry("").length) }
+    : entry ? { slug: entry } : null;
+
+  /**
+   * What a request's Host serves: a project (<slug>.<base domain> or a custom domain), or a
+   * redirect from the www/apex counterpart of a custom domain to the domain itself.
+   */
+  async function resolveHost(hostHeader: string | undefined): Promise<HostAnswer> {
     const hostname = hostnameOf(hostHeader);
     if (!hostname) return null;
-    if (hostname === baseDomain || hostname.endsWith(`.${baseDomain}`)) return projectSlug(hostname);
+    if (hostname === baseDomain || hostname.endsWith(`.${baseDomain}`)) {
+      const slug = projectSlug(hostname);
+      return slug ? { slug } : null;
+    }
 
     const cached = await redis.get(domainKey(hostname)).catch(() => null);
-    if (cached !== null) return cached || null;
+    if (cached !== null) return answerOf(cached);
     const { rows: [row] } = await db.query(
       "SELECT p.slug FROM domains d JOIN projects p ON p.id = d.project_id WHERE d.hostname = $1 AND d.verified_at IS NOT NULL", [hostname]);
+    let entry: string = row?.slug ?? "";
+    // A domain of its own always wins; only otherwise can the counterpart redirect it.
+    const counterpart = row ? null : wwwCounterpart(hostname);
+    if (counterpart && (await db.query(
+      "SELECT 1 FROM domains WHERE hostname = $1 AND verified_at IS NOT NULL AND redirect_www", [counterpart])).rowCount) {
+      entry = redirectEntry(counterpart);
+    }
     // Unknown hostnames are cached as "", so random Host headers do not reach Postgres every time.
-    await redis.set(domainKey(hostname), row?.slug ?? "", { EX: DOMAIN_CACHE_TTL_SEC }).catch(() => {});
-    return row?.slug ?? null;
+    await redis.set(domainKey(hostname), entry, { EX: DOMAIN_CACHE_TTL_SEC }).catch(() => {});
+    return answerOf(entry);
+  }
+
+  /** The project slug for a request's Host; redirects have none. */
+  async function resolveSlug(hostHeader: string | undefined): Promise<string | null> {
+    const answer = await resolveHost(hostHeader);
+    return answer && "slug" in answer ? answer.slug : null;
   }
 
   async function resolveRoute(slug: string): Promise<RouteTarget | null> {
@@ -223,15 +247,24 @@ async function startProxy() {
   }
 
   const server = http.createServer(async (req, res) => {
-    let slug: string | null;
+    let answer: HostAnswer;
     try {
-      slug = await resolveSlug(req.headers.host);
+      answer = await resolveHost(req.headers.host);
     } catch (err: any) {
       console.error("Proxy lookup failed:", err.message);
       res.writeHead(500, { "Content-Type": "text/plain" });
       res.end("Internal Proxy Error");
       return;
     }
+    if (answer && "redirect" in answer) {
+      // Caddy and tunnels say how the visitor connected; keep that scheme and any port.
+      const scheme = req.headers["x-forwarded-proto"] === "https" ? "https" : "http";
+      const port = /:\d+$/.exec(req.headers.host ?? "")?.[0] ?? "";
+      res.writeHead(308, { Location: `${scheme}://${answer.redirect}${port}${req.url ?? "/"}`, "Content-Type": "text/plain" });
+      res.end(`Moved to ${answer.redirect}`);
+      return;
+    }
+    const slug = answer?.slug ?? null;
     if (!slug) {
       res.writeHead(404, { "Content-Type": "text/plain" });
       res.end(`Unknown host. Use <project-slug>.${baseDomain} or a domain added to a project.`);
