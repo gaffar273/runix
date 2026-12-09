@@ -8,6 +8,7 @@ import "./style.css";
 import { Account, AdminSettings, api, AuthGate, KeySettings, logout, runtimeLogsUrl, useMe } from "./auth.jsx";
 import { GithubReturn, GithubSettings, RepoPicker, slugify } from "./github.jsx";
 import { TunnelSettings } from "./tunnel.jsx";
+import { FunnelSettings } from "./funnel.jsx";
 
 function ResourceLimitFields({ config, onChange, disabled }) {
   return <fieldset disabled={disabled}>
@@ -862,7 +863,7 @@ function Dashboard() {
       <UserMenu />
     </header>
     <main><GithubReturn />{error && <p role="alert">{error} <button onClick={load}>Retry</button></p>}
-      {settings ? <><Account /><AdminSettings /><GithubSettings /><TunnelSettings /><KeySettings /></> : creating ? <CreateProject onCancel={() => { location.hash = "overview"; }} onCreate={async p => { await load(); location.hash = "project/" + p.id; }} /> :
+      {settings ? <><Account /><AdminSettings /><GithubSettings /><TunnelSettings /><FunnelSettings /><KeySettings /></> : creating ? <CreateProject onCancel={() => { location.hash = "overview"; }} onCreate={async p => { await load(); location.hash = "project/" + p.id; }} /> :
         project ? <Project key={project.id} project={project} page={page} detail={detail} refreshProjects={load} /> : projects ? <Workspace projects={projects} deploymentsOnly={deploymentsOnly} /> : !error && <p>Loading projects…</p>}
     </main></div></div>;
 }

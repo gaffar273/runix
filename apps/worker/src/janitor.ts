@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { readdir, rm, stat } from "node:fs/promises";
 import { db } from "@runix/db";
-import { removeContainer, removeImage } from "@runix/shared/container";
+import { instanceId, removeContainer, removeImage } from "@runix/shared/container";
 
 const docker = promisify(execFile);
 
@@ -39,9 +39,17 @@ export async function pruneProjectArtifacts(projectId: string, log: (message: st
   if (rows.length) log(`Pruned ${rows.length} old deployment artifact(s), keeping the last ${KEEP} for rollback`);
 }
 
-/** Containers Runix started that no deployment references any more (for example after a crash). */
+/**
+ * Containers this install started that no deployment references any more (for example after a
+ * crash). Only containers with this install's label: another Runix on the same Docker engine has
+ * its own database, so its containers would all look orphaned from here. Containers started
+ * before the label existed are left alone; a redeploy replaces them.
+ */
 async function removeOrphanContainers() {
-  const { stdout } = await docker("docker", ["ps", "-a", "--filter", "label=runix.managed=true", "--format", "{{.Names}}"]);
+  // App containers only (runix.managed): system containers such as Funnel nodes carry the
+  // instance label too. Docker ANDs the two filters.
+  const { stdout } = await docker("docker", ["ps", "-a", "--filter", "label=runix.managed=true",
+    "--filter", `label=runix.instance=${instanceId()}`, "--format", "{{.Names}}"]);
   const names = stdout.split("\n").map(name => name.trim()).filter(Boolean);
   if (!names.length) return;
   const { rows } = await db.query("SELECT container_name FROM deployments WHERE container_name = ANY($1)", [names]);
@@ -71,8 +79,9 @@ async function sweep() {
   for (const { id } of projects.rows) await pruneProjectArtifacts(id).catch(error => console.error("Prune failed:", error.message));
   await removeOrphanContainers().catch(error => console.error("Orphan cleanup failed:", error.message));
   await removeStaleCheckouts();
-  // Dangling layers from rebuilt tags, and build cache nobody used for three days.
-  await docker("docker", ["image", "prune", "-f"]).catch(() => {});
+  // Dangling layers from this install's rebuilt tags, and build cache nobody used for three days.
+  // Build cache has no labels, so that prune is engine-wide; it only makes later builds slower.
+  await docker("docker", ["image", "prune", "-f", "--filter", `label=runix.instance=${instanceId()}`]).catch(() => {});
   await docker("docker", ["builder", "prune", "-f", "--filter", "until=72h"]).catch(() => {});
 }
 

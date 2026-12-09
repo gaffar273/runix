@@ -100,7 +100,7 @@ Runix runs on any machine with Docker: a VPS, a home server, a laptop, a Raspber
 | `lan` (Compose default) | a home server or laptop, used on its own network | `http://<slug>.<domain>` | port 80 reachable on the network |
 | `tunnel` | a machine with no public IP, reachable from anywhere | `https://<slug>.<domain>`, HTTPS ends at Cloudflare | a domain on Cloudflare, no open ports |
 
-Run one Runix per Docker engine: each one removes app containers it does not know.
+Several Runix installs can share one Docker engine (a development setup next to the Compose stack, say): each one labels its containers and images with its own install ID and cleans up only those. Only one of them can run a Cloudflare Tunnel, whose connector has a fixed name.
 
 ### Docker Compose (Linux, Windows, macOS, amd64 and arm64)
 
@@ -149,6 +149,25 @@ For a machine with no public IP, or a network where you cannot open ports. Traff
 Cloudflare's free certificate covers the zone and one level of subdomains (`example.com`, `*.example.com`). With a base domain such as `runix.example.com`, app hosts like `app.runix.example.com` are two levels deep and need Advanced Certificate Manager. On the free plan, use the zone itself as the base domain, or use custom domains for apps.
 
 Custom domains work through the tunnel when they are on Cloudflare in the same account: add each as a public hostname of the tunnel (or create a proxied `CNAME` to `<tunnel id>.cfargotunnel.com`, as the Domains page shows). Runix checks that the domain reaches it by asking the domain itself, since DNS shows Cloudflare's addresses. A tunnel can also be added to a server in public mode; its URLs keep using the server's own certificates.
+
+### Tailscale Funnel
+
+Another way to publish apps from a machine with no public IP, through your Tailscale tailnet instead of a domain on Cloudflare. Funnel gives each device exactly one public name, `https://<device>.<tailnet>.ts.net`, with no wildcard subdomains and no custom domains. So Runix runs one small Tailscale node (a `tailscale/tailscale` container) for each app you publish, and one for the dashboard if you want it public too. Each node counts as a device in your tailnet. Funnel works in every mode and next to a Cloudflare Tunnel; the app keeps its usual address as well.
+
+1. In the Tailscale admin console, under DNS, turn on MagicDNS and HTTPS certificates.
+2. In Access controls, allow Funnel for Runix's nodes and let admins own their tag:
+
+   ```json
+   "nodeAttrs": [
+     { "target": ["autogroup:member", "tag:runix"], "attr": ["funnel"] }
+   ],
+   "tagOwners": { "tag:runix": ["autogroup:admin"] }
+   ```
+
+3. Under Settings → Keys, generate an auth key that is reusable, tagged `tag:runix` and not ephemeral.
+4. In Runix, open Settings → Tailscale Funnel, paste the key, then choose an app (or the dashboard) and publish it. The machine name defaults to the app's slug; Tailscale adds a suffix if the name is taken. Runix shows the node's address once it has joined, and why it has not if something is wrong (a bad key, Funnel not allowed by the policy, HTTPS certificates off).
+
+Each node forwards to Caddy: apps to the same origin as the Cloudflare connector (`http://localhost:8081`, `http://caddy:8081` with Compose), where the proxy finds the app by the node's name; the dashboard to a dashboard-only origin on port 8082. Neither port is published outside the machine. A node keeps its identity in a Docker volume, so the key is only used when it first joins; removing a publication (or its project) logs the node out of the tailnet and deletes the volume. Funnel traffic is subject to Tailscale's bandwidth limits.
 
 ### ARM64
 

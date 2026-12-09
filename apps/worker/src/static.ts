@@ -52,7 +52,7 @@ async function buildInImage(slug: string, deploymentId: string, buildDir: string
   try {
     await buildImage(buildDir, imageTag, {
       mode: "static", envVars, onLog, signal,
-      labels: { "runix.managed": "true", "runix.project": slug, "runix.deployment": deploymentId },
+      labels: { "runix.project": slug, "runix.deployment": deploymentId },
     });
     await docker("docker", ["create", "--name", container, imageTag]);
     await mkdir(outputDir);
