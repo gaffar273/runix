@@ -8,7 +8,7 @@ Status: ⬜ not started · 🟨 in progress · ✅ done
 | # | Feature | Status |
 |---|---------|--------|
 | 0 | Auto-detect plain static sites | ✅ |
-| 1 | Custom domains | 🟨 |
+| 1 | Custom domains | ✅ |
 | 2 | Windows support | ✅ |
 | 3 | Run on any device: Docker Compose install, LAN mode, tunnels | 🟨 |
 | 4 | Auto-detect other languages (Python, Go, PHP, ...) | 🟨 |
@@ -29,7 +29,7 @@ A repository with no Dockerfile and no package.json, but with an `index.html` at
 - [x] Worker switches the project to static mode and says so in the build log
 - [x] Commit, and update the VPS (commit `f184dab`; deployed)
 
-## 1. Custom domains 🟨
+## 1. Custom domains ✅
 
 Serve a project at the user's own domain (`weather.example.com`), not only at `<slug>.<base domain>`.
 
@@ -47,21 +47,23 @@ Serve a project at the user's own domain (`weather.example.com`), not only at `<
       for it and for `www.runix-demo.agslabs.tech`; HTTP → HTTPS and www → domain both answer 308
       with path and query kept; the page matches `weather.runix.agslabs.tech`. The dashboard showed
       "points here" for both names.
-- [ ] TXT ownership check with a real domain: needs a non-admin account on the VPS (admins skip
-      the check). Record: `runix-verify.agslabs.tech` A → the VPS is in place for it.
+- [x] Tested TXT ownership on the VPS on 2026-12-09. A non-admin account added
+      `runix-verify.agslabs.tech` to its `v4-domain-check` project. The domain stayed pending
+      with an incorrect TXT value. After the corrected record propagated, Runix marked it verified.
+      The custom HTTPS URL and the project's default URL both returned HTTP 200 with identical test pages.
 - [x] Prove domain ownership (TXT record) before a domain goes live: with accounts, one user could
       otherwise claim a domain that another user owns. Accounts that are not admins publish
       `_runix.<domain>` TXT `runix-verification=<token>`; admins' domains go live straight away.
       Several projects can wait on one hostname and the first to verify gets it
-      (`015_domain_verification.sql`). Tested locally against a scratch database. The TXT lookup
-      itself still needs a test with a real domain.
+      (`015_domain_verification.sql`). Tested locally against a scratch database and on the VPS.
 - [x] Redirect `www.` to the main domain (optional per domain): a checkbox per domain makes Runix
       also answer on its www/apex counterpart (`www.example.com` ↔ `example.com`) with a 308 to the
       domain, keeping path, query and scheme. The proxy does the redirect, so it also works behind a
       tunnel (item 3). The counterpart gets a certificate only once the main domain is verified, and a
       counterpart served as a domain of its own wins (`016_domain_www_redirect.sql`). Tested locally
       against a scratch database: TLS approval, redirects, toggling, conflicts, pending domains and
-      other accounts being refused. A real certificate for the www name still needs the VPS test above.
+      other accounts being refused. Rechecked the live www hostname on 2026-12-09: HTTP redirected to
+      HTTPS, then HTTPS redirected to the main domain. Both responses were 308 and preserved the path and query.
 - [x] Domains in the CLI: `runix domains list/add/remove <slug> ...`, plus `runix domains www <slug>
       <hostname> on|off` for the redirect. `add` and `list` print the TXT record a pending domain needs and
       the A/AAAA/CNAME records for the server. Tested against a scratch API, including another account
@@ -116,7 +118,8 @@ certificates), `lan` (plain HTTP) or `tunnel` (Cloudflare Tunnel). Docs: "Run an
       add, and restarts it with the API. Caddy serves every mode's tunnel origin on port 8081 and
       trusts `X-Forwarded-Proto` only there. Tested with Cloudflare quick tunnels (Compose and host
       install): apps answer through Cloudflare with `https`; the token API with real-format tokens.
-- [ ] Test the dashboard flow with a real named tunnel and token (needs a Cloudflare account)
+- [ ] Test the dashboard flow with a real named tunnel and token. The VPS reported no configured
+      Cloudflare tunnel on 2026-12-09.
 - [x] Tailscale Funnel as a second tunnel option (2026-12-09). Funnel serves one name per device
       (`<device>.<tailnet>.ts.net`, no wildcards, no custom domains), so Runix runs one
       `tailscale/tailscale` node per published app, plus one for the dashboard if wanted. Admin pastes a
@@ -127,7 +130,8 @@ certificates), `lan` (plain HTTP) or `tunnel` (Cloudflare Tunnel). Docs: "Run an
       Tested on Docker Desktop with fake keys: node start, serve config, status message from
       Tailscale ("invalid key"), key replacement, removal, project delete, routing by `.ts.net` Host.
 - [ ] Test Funnel with a real tailnet and auth key (needs a Tailscale account): joining, the
-      reported DNS name, the funnel/https capability checks, and a public request end to end
+      reported DNS name, the funnel/https capability checks, and a public request end to end.
+      The VPS reported no configured Tailscale key and zero Funnel nodes on 2026-12-09.
 - [x] Custom domains through the tunnel (with item 1): the Domains page shows the proxied CNAME to
       `<tunnel id>.cfargotunnel.com`; the domain check asks the domain itself
       (`/.well-known/runix-instance`) because DNS gives Cloudflare's addresses. Tested end to end
@@ -168,8 +172,21 @@ Deploy Python, Go, PHP, Ruby, Java, ... repositories with no Dockerfile.
       three, and cleared again on Python; install on Go, Ruby, Java and PHP; start and install on
       Node.js; build on a static build; a start command set in the dashboard and deployed from
       there. An unrecognised folder and a Python folder with no start command fail with the hint.
-- [ ] Run `infra/install.sh` on a fresh VM (its Railpack step was only syntax-checked) and build
-      one app from the published arm64 image
+- [x] `infra/install.sh` on fresh VMs, amd64 and arm64 (2026-12-11, `.github/workflows/e2e.yml` on
+      GitHub-hosted Ubuntu 24.04 runners, LAN mode): Node.js, Railpack and Caddy installed, then a
+      Python app deployed with the CLI was built by Railpack and answered through the proxy with
+      the machine's own architecture. Found and fixed two bugs on the way:
+      - The installer ran `git clone` as the `runix` user in the caller's folder, which that user
+        may not enter (`/root`, or a home folder with mode 750 as on Ubuntu 24.04): it now runs from `/`.
+      - Railpack's frontend needs BuildKit merge operations, which Docker's own builder allows only
+        with the containerd image store (default from Docker 29 and in Docker Desktop, where it was
+        tested). On Docker 28, or an engine upgraded from an older one, every Railpack build failed.
+        The worker now builds on a `docker-container` builder (`runix-railpack`) there and loads the
+        image; the janitor prunes its cache.
+- [x] arm64 under Docker Compose (same workflow, `ubuntu-24.04-arm`): the Runix image built for
+      arm64 builds and serves the Python app.
+- [ ] Rerun the workflow against the published images once the fixes above are on `main`
+      (`gh workflow run e2e.yml -f image_tag=latest`): the published image predates them
 
 ## 5. One-click databases and backups 🟨
 
@@ -203,9 +220,15 @@ Deploy Python, Go, PHP, Ruby, Java, ... repositories with no Dockerfile.
       port (automatic, chosen, taken, off again); create, link, public port, backup and restore
       through the dashboard.
 - [ ] Back up to and restore from a real provider (AWS S3, Cloudflare R2 or Backblaze B2: needs an
-      account and bucket); so far only a local S3-compatible server
-- [ ] Let a schedule fire on its own clock (the scheduler was tested by making backups due, not by
-      waiting an hour), and run databases under the Docker Compose stack and on arm64
+      account and bucket); so far two local S3-compatible servers (Versity Gateway, SeaweedFS), both
+      checking SigV4 signatures
+- [x] Databases under the Docker Compose stack, amd64 and arm64 (2026-12-11, `.github/workflows/e2e.yml`):
+      for each of the five engines, rows survived the container being recreated; a backup to a local
+      folder and one to SeaweedFS S3 were each restored and the data matched; PostgreSQL linked to a
+      Python app as `DATABASE_URL`, and the app's writes were in the database.
+- [x] A schedule fired on its own clock (same workflow, amd64 and arm64): an hourly PostgreSQL
+      schedule set at 13:35 UTC queued its backup at 14:35, within 5 seconds of being due; it
+      succeeded and the next one was set an hour later.
 
 ## 6. Several servers from one dashboard
 
