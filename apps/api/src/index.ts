@@ -7,6 +7,7 @@ import { rm } from "node:fs/promises";
 import { removeContainer, removeImage } from "@runix/shared/container";
 import { domainKey, projectUrl } from "@runix/shared/domain";
 import { registerDomains } from "./domains.js";
+import { linkedVariable, registerDatabases, resumeDatabases } from "./databases.js";
 import { ensureTunnel, registerTunnel } from "./tunnel.js";
 import { reconcileFunnels, registerFunnels, startFunnels } from "./funnel.js";
 import { registerGithub } from "./github.js";
@@ -36,6 +37,7 @@ registerUploads(app, redis, (req, projectId) => canAccessProject(req.caller, pro
 registerDomains(app, redis);
 registerTunnel(app);
 registerFunnels(app, redis);
+registerDatabases(app);
 
 app.setErrorHandler((error: FastifyError, req, reply) => {
   if (error instanceof DeploymentError) return reply.code(error.statusCode).send({ error: error.message });
@@ -88,7 +90,10 @@ app.get("/deployments", async (req) => {
 });
 
 app.get<{ Params: { id: string } }>("/projects/:id/config", { schema: { params: uuidParams } }, async (req, reply) => {
-  const result = await db.query("SELECT env_vars, container_port, health_check_path, idle_timeout_sec, memory_limit_mb, cpu_limit, pids_limit FROM projects WHERE id = $1", [req.params.id]);
+  const result = await db.query(
+    `SELECT env_vars, container_port, health_check_path, idle_timeout_sec, memory_limit_mb, cpu_limit, pids_limit,
+            install_command, build_command, start_command, build_info
+     FROM projects WHERE id = $1`, [req.params.id]);
   reply.header("Cache-Control", "no-store");
   return result.rows[0] ?? reply.code(404).send({ error: "Project not found" });
 });
@@ -150,7 +155,8 @@ app.post("/projects", { schema: { body: {
 app.patch<{
   Params: { id: string };
   Body: { memoryLimitMb?: number; cpuLimit?: number; pidsLimit?: number; idleTimeoutSec?: number; containerPort?: number;
-    envVars?: Record<string, string>; healthCheckPath?: string | null };
+    envVars?: Record<string, string>; healthCheckPath?: string | null;
+    installCommand?: string; buildCommand?: string; startCommand?: string };
 }>("/projects/:id/config", {
   schema: {
     body: {
@@ -161,6 +167,10 @@ app.patch<{
         containerPort: { type: "integer", minimum: 1, maximum: 65535, nullable: true },
         // Empty string clears the health check (readiness then means "accepts TCP").
         healthCheckPath: { type: "string", pattern: "^(/\\S*)?$", maxLength: 512, nullable: true },
+        // One line each; an empty string goes back to the detected command.
+        installCommand: { type: "string", pattern: "^[^\\r\\n\\u0000]*$", maxLength: 2000 },
+        buildCommand: { type: "string", pattern: "^[^\\r\\n\\u0000]*$", maxLength: 2000 },
+        startCommand: { type: "string", pattern: "^[^\\r\\n\\u0000]*$", maxLength: 2000 },
         envVars: {
           type: "object",
           nullable: true,
@@ -172,9 +182,14 @@ app.patch<{
   },
 }, async (req, reply) => {
   const { id } = req.params;
-  const { containerPort, envVars, idleTimeoutSec, memoryLimitMb, cpuLimit, pidsLimit, healthCheckPath } = req.body;
+  const { containerPort, envVars, idleTimeoutSec, memoryLimitMb, cpuLimit, pidsLimit, healthCheckPath,
+    installCommand, buildCommand, startCommand } = req.body;
   const limitError = checkUserLimits(req.caller, { memoryLimitMb, cpuLimit });
   if (limitError) return reply.code(403).send({ error: limitError });
+  if (envVars) {
+    const linked = await linkedVariable(id, Object.keys(envVars));
+    if (linked) return reply.code(409).send({ error: linked });
+  }
 
   const res = await db.query(
     `UPDATE projects
@@ -184,11 +199,15 @@ app.patch<{
        idle_timeout_sec = COALESCE($4, idle_timeout_sec),
        memory_limit_mb = COALESCE($5, memory_limit_mb), cpu_limit = COALESCE($6, cpu_limit),
        pids_limit = COALESCE($7, pids_limit),
-       health_check_path = CASE WHEN $8::text IS NULL THEN health_check_path ELSE NULLIF($8, '') END
+       health_check_path = CASE WHEN $8::text IS NULL THEN health_check_path ELSE NULLIF($8, '') END,
+       install_command = CASE WHEN $9::text IS NULL THEN install_command ELSE NULLIF(btrim($9), '') END,
+       build_command = CASE WHEN $10::text IS NULL THEN build_command ELSE NULLIF(btrim($10), '') END,
+       start_command = CASE WHEN $11::text IS NULL THEN start_command ELSE NULLIF(btrim($11), '') END
      WHERE id = $3
-     RETURNING id, slug, container_port, health_check_path, env_vars, idle_timeout_sec, memory_limit_mb, cpu_limit, pids_limit`,
+     RETURNING id, slug, container_port, health_check_path, env_vars, idle_timeout_sec, memory_limit_mb, cpu_limit, pids_limit,
+               install_command, build_command, start_command`,
     [containerPort ?? null, envVars ? JSON.stringify(envVars) : null, id, idleTimeoutSec ?? null, memoryLimitMb, cpuLimit, pidsLimit,
-      healthCheckPath ?? null]
+      healthCheckPath ?? null, installCommand ?? null, buildCommand ?? null, startCommand ?? null]
   );
 
   if (!res.rows[0]) {
@@ -314,6 +333,7 @@ async function start() {
   await redis.connect();
   ensureTunnel().catch(error => app.log.error(error, "Could not start the tunnel connector"));
   startFunnels(redis);
+  resumeDatabases(message => app.log.info(message)).catch(error => app.log.error(error, "Could not resume database provisioning"));
   // Loopback behind Caddy on a host install; API_HOST=0.0.0.0 when Caddy runs in another container.
   await app.listen({ port: Number(process.env.API_PORT) || 4000, host: process.env.API_HOST || "127.0.0.1" });
 }

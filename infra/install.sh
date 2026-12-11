@@ -27,6 +27,9 @@ DIR="${RUNIX_DIR:-/srv/runix}"
 DOMAIN="${RUNIX_DOMAIN:-}"
 MODE="${RUNIX_MODE:-}"
 NODE_MAJOR=24
+# Builds repositories without a Dockerfile or package.json (Python, Go, PHP, Ruby, Java, ...).
+# Keep in step with RAILPACK_VERSION in the Dockerfile.
+RAILPACK_VERSION=0.46.1
 MAKE_SWAP=1
 ASSUME_YES=0
 PG_PORT=
@@ -164,6 +167,24 @@ else
   curl -fsSL "https://deb.nodesource.com/setup_${NODE_MAJOR}.x" | bash - >/dev/null
   apt-get install -y -qq nodejs >/dev/null
   info "Installed Node.js $(node -v)"
+fi
+
+step "Installing Railpack $RAILPACK_VERSION"
+if command -v railpack >/dev/null && railpack --version 2>/dev/null | grep -q " $RAILPACK_VERSION\$"; then
+  info "Railpack $RAILPACK_VERSION already installed"
+else
+  case "$(uname -m)" in x86_64) railpack_arch=x86_64 ;; *) railpack_arch=arm64 ;; esac
+  railpack_file="railpack-v${RAILPACK_VERSION}-${railpack_arch}-unknown-linux-musl.tar.gz"
+  railpack_tmp=$(mktemp -d)
+  curl -fsSL --retry 3 -o "$railpack_tmp/$railpack_file" \
+    "https://github.com/railwayapp/railpack/releases/download/v${RAILPACK_VERSION}/${railpack_file}"
+  curl -fsSL --retry 3 -o "$railpack_tmp/checksums.txt" \
+    "https://github.com/railwayapp/railpack/releases/download/v${RAILPACK_VERSION}/checksums.txt"
+  ( cd "$railpack_tmp" && grep " ${railpack_file}\$" checksums.txt | sha256sum -c - >/dev/null ) \
+    || die "The Railpack download does not match its checksum"
+  tar -xzf "$railpack_tmp/$railpack_file" -C /usr/local/bin railpack
+  rm -rf "$railpack_tmp"
+  info "Installed $(railpack --version)"
 fi
 
 step "Installing Caddy"

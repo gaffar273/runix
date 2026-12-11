@@ -81,6 +81,16 @@ export function ownLabels(): Record<string, string> {
   return { "runix.managed": "true", "runix.instance": instanceId() };
 }
 
+/**
+ * The reason in a failed Docker command's stderr: the daemon's message, without the CLI's
+ * trailing "Run 'docker run --help'" hint. Never the argument list (it can hold inline values).
+ */
+export function dockerError(error: unknown) {
+  const lines = String((error as { stderr?: string }).stderr ?? "").split("\n").map(line => line.trim())
+    .filter(line => line && !/^Run 'docker .*--help'/.test(line));
+  return (lines.pop() ?? "").replace(/^docker: /, "").replace(/^Error response from daemon: /, "");
+}
+
 export type RunOptions = { labels?: Record<string, string> };
 
 export async function runContainer(name: string, image: string, port: number, env: Record<string, string>,
@@ -98,8 +108,7 @@ export async function runContainer(name: string, image: string, port: number, en
       "--log-driver=json-file", "--log-opt", "max-size=10m", "--log-opt", "max-file=3",
       ...labels, ...passed.args, "--name", name, image], { env: passed.env });
   } catch (error) {
-    // Only Docker's own message, never the argument list (it can hold inline values).
-    const stderr = String((error as { stderr?: string }).stderr ?? "").trim().split("\n").pop();
+    const stderr = dockerError(error);
     throw new Error(`Docker could not start ${name}${stderr ? `: ${stderr}` : ""}`);
   }
 }
