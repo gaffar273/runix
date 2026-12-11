@@ -1,0 +1,136 @@
+name: End-to-end (fresh VM, Compose, arm64)
+
+# Run by hand (Actions → this workflow → Run workflow, or `gh workflow run e2e.yml`). Each job
+# gets a fresh GitHub-hosted VM, on amd64 and on arm64:
+#   installer: infra/install.sh on the VM, then a Railpack build of a Python app
+#   compose:   the published images (or this branch, built) under Docker Compose, the same app, the five database
+#              engines with backups to a local folder and to S3 storage (SeaweedFS), and a
+#              scheduled backup left to fire on the worker's own clock (about an hour)
+on:
+  # Also on pushes to the e2e-install branch: a workflow can only be dispatched once it is on main.
+  push:
+    branches: [e2e-install]
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: Image for the Compose job (latest or a commit SHA on main for a published image; source to build this branch)
+        default: latest
+      scheduled_backup:
+        description: Wait for the hourly scheduled backup (adds about an hour)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    name: install.sh on a fresh VM (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Make the VM closer to a fresh one
+        run: |
+          # The runner image ships Node.js in /usr/local/bin, which would shadow the one the
+          # installer adds for the systemd services. Docker stays (it is Docker's own engine).
+          sudo rm -f /usr/local/bin/node /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
+          ! command -v railpack
+          ! command -v caddy
+          echo "127.0.0.1 runix.internal py.runix.internal" | sudo tee -a /etc/hosts
+
+      - name: Run the installer (LAN mode)
+        run: |
+          sudo bash infra/install.sh --mode lan --domain runix.internal \
+            --repo "https://github.com/${{ github.repository }}.git" --branch "${{ github.ref_name }}" --yes
+          railpack --version
+          node -v
+
+      - name: Deploy a Python app through Railpack
+        run: |
+          npm ci --no-audit --no-fund
+          export RUNIX_SETUP_KEY=$(sudo sed -n 's/^RUNIX_API_KEY=//p' /srv/runix/.env)
+          bash .github/e2e/run.sh app http://runix.internal runix.internal
+
+      - name: Service logs
+        if: failure()
+        run: sudo journalctl -u runix@api -u runix@worker -u runix@proxy -u caddy --no-pager -n 300
+
+  compose:
+    name: Compose, databases, backups (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    env:
+      # Pushes to the e2e-install branch test that branch's code, built here.
+      RUNIX_VERSION: ${{ inputs.image_tag || 'source' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Start Runix
+        run: |
+          if [ "$RUNIX_VERSION" = source ]; then
+            docker compose build --pull
+          else
+            docker compose pull --quiet
+          fi
+          docker image inspect "ghcr.io/${{ github.repository_owner }}/runix:$RUNIX_VERSION" \
+            --format 'runix image: {{.Os}}/{{.Architecture}}' | tee /dev/stderr | grep -q "/${{ matrix.arch }}$"
+          docker compose up -d --no-build
+          for i in $(seq 1 100); do curl -fsS http://localhost/api/health && break; sleep 3; done
+          echo
+          curl -fsS http://localhost/api/health
+          docker compose ps
+
+      - name: Deploy a Python app through Railpack
+        run: |
+          npm ci --no-audit --no-fund
+          export RUNIX_SETUP_KEY=$(docker compose exec -T api setup-key)
+          bash .github/e2e/run.sh app http://localhost localhost
+
+      - name: S3 storage (SeaweedFS, which checks SigV4 signatures) on the apps network
+        run: |
+          mkdir -p "$RUNNER_TEMP/s3"
+          cat > "$RUNNER_TEMP/s3/s3.json" <<'JSON'
+          {"identities": [{"name": "e2e", "actions": ["Admin", "Read", "Write", "List", "Tagging"],
+            "credentials": [{"accessKey": "e2eaccess", "secretKey": "e2esecret-0123456789"}]}]}
+          JSON
+          docker run -d --name runix-e2e-s3 --network runix-apps -v "$RUNNER_TEMP/s3:/etc/e2e:ro" \
+            chrislusf/seaweedfs:latest server -dir=/data -s3 -s3.port=8333 -s3.config=/etc/e2e/s3.json
+          for i in $(seq 1 40); do
+            ./.github/e2e/aws.sh s3api create-bucket --bucket runix-e2e && break
+            sleep 3
+          done
+          ./.github/e2e/aws.sh s3api head-bucket --bucket runix-e2e
+
+      - name: Databases, backups and restores
+        env:
+          E2E_S3_ENDPOINT: http://runix-e2e-s3:8333
+        run: bash .github/e2e/run.sh databases http://localhost localhost
+
+      - name: Backups stored in S3
+        run: ./.github/e2e/aws.sh s3 ls --recursive s3://runix-e2e
+
+      - name: Scheduled backup on its own clock
+        if: github.event_name == 'push' || inputs.scheduled_backup
+        run: bash .github/e2e/run.sh scheduled http://localhost
+
+      - name: Service logs
+        if: failure()
+        run: docker compose logs --no-color --tail 300 api worker proxy
