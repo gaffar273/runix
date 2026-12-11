@@ -4,7 +4,7 @@ name: End-to-end (fresh VM, Compose, arm64)
 # gets a fresh GitHub-hosted VM, on amd64 and on arm64:
 #   installer: infra/install.sh on the VM, then a Railpack build of a Python app
 #   compose:   the published images (or this branch, built) under Docker Compose, the same app, the five database
-#              engines with backups to a local folder and to S3 storage (MinIO), and a
+#              engines with backups to a local folder and to S3 storage (SeaweedFS), and a
 #              scheduled backup left to fire on the worker's own clock (about an hour)
 on:
   # Also on pushes to the e2e-install branch: a workflow can only be dispatched once it is on main.
@@ -104,26 +104,28 @@ jobs:
           export RUNIX_SETUP_KEY=$(docker compose exec -T api setup-key)
           bash .github/e2e/run.sh app http://localhost localhost
 
-      - name: S3 storage (MinIO) on the apps network
+      - name: S3 storage (SeaweedFS, which checks SigV4 signatures) on the apps network
         run: |
-          docker run -d --name runix-e2e-minio --network runix-apps \
-            -e MINIO_ROOT_USER=e2eaccess -e MINIO_ROOT_PASSWORD=e2esecret-0123456789 \
-            minio/minio:latest server /data
-          for i in $(seq 1 30); do
-            docker run --rm --network runix-apps --entrypoint sh minio/mc:latest -c \
-              'mc alias set e2e http://runix-e2e-minio:9000 e2eaccess e2esecret-0123456789 >/dev/null && mc mb -p e2e/runix-e2e' && break
-            sleep 2
+          mkdir -p "$RUNNER_TEMP/s3"
+          cat > "$RUNNER_TEMP/s3/s3.json" <<'JSON'
+          {"identities": [{"name": "e2e", "actions": ["Admin", "Read", "Write", "List", "Tagging"],
+            "credentials": [{"accessKey": "e2eaccess", "secretKey": "e2esecret-0123456789"}]}]}
+          JSON
+          docker run -d --name runix-e2e-s3 --network runix-apps -v "$RUNNER_TEMP/s3:/etc/e2e:ro" \
+            chrislusf/seaweedfs:latest server -dir=/data -s3 -s3.port=8333 -s3.config=/etc/e2e/s3.json
+          for i in $(seq 1 40); do
+            ./.github/e2e/aws.sh s3api create-bucket --bucket runix-e2e && break
+            sleep 3
           done
+          ./.github/e2e/aws.sh s3api head-bucket --bucket runix-e2e
 
       - name: Databases, backups and restores
         env:
-          E2E_S3_ENDPOINT: http://runix-e2e-minio:9000
+          E2E_S3_ENDPOINT: http://runix-e2e-s3:8333
         run: bash .github/e2e/run.sh databases http://localhost localhost
 
       - name: Backups stored in S3
-        run: |
-          docker run --rm --network runix-apps --entrypoint sh minio/mc:latest -c \
-            'mc alias set e2e http://runix-e2e-minio:9000 e2eaccess e2esecret-0123456789 >/dev/null && mc ls -r e2e/runix-e2e'
+        run: ./.github/e2e/aws.sh s3 ls --recursive s3://runix-e2e
 
       - name: Scheduled backup on its own clock
         if: github.event_name == 'push' || inputs.scheduled_backup
