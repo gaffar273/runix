@@ -1,5 +1,6 @@
 import path from "node:path";
 import { access, readFile, writeFile } from "node:fs/promises";
+import type { BuildCommands, BuildInfo } from "./railpack.js";
 
 const DEFAULT_NODE_MAJOR = 24;
 
@@ -89,12 +90,14 @@ async function startCommand(dir: string, pkg: PackageJson, manager: Manager) {
  */
 export async function generateDockerfile(dir: string, options: {
   mode: "server" | "static"; containerPort?: number; buildEnv?: Record<string, string>; fileName?: string;
+  commands?: BuildCommands;
 }) {
   const pkg = await readPackageJson(dir);
   if (!pkg) {
-    throw new Error("This repository has no Dockerfile and no package.json. Add a Dockerfile to deploy " +
-      "non-Node apps (Python, Go, PHP, ...) with Runix.");
+    throw new Error("This repository has no Dockerfile and no package.json, so there is nothing to build a " +
+      "static site from. Add a package.json with a build script, or switch the project to server mode.");
   }
+  const commands = options.commands ?? {};
   const manager = await packageManager(dir);
   const workspace = Boolean(pkg.workspaces) || await exists(path.join(dir, "pnpm-workspace.yaml"));
   const args = buildArgNames(options.buildEnv ?? {}, options.mode);
@@ -115,16 +118,21 @@ export async function generateDockerfile(dir: string, options: {
     `RUN chown ${user}:${user} /app`,
     `USER ${user}`,
     ...args.map(name => `ARG ${name}`),
-    workspace ? `COPY --chown=${user}:${user} . .` : `COPY --chown=${user}:${user} ${present.join(" ")} ./`,
-    installCommand(manager),
-    workspace ? "" : `COPY --chown=${user}:${user} . .`,
-    pkg.scripts?.build ? `RUN ${runScript(manager, "build")}` : "",
+    // A custom install command may read any file, so it gets the whole checkout.
+    workspace || commands.install ? `COPY --chown=${user}:${user} . .` : `COPY --chown=${user}:${user} ${present.join(" ")} ./`,
+    commands.install ? `RUN ${commands.install}` : installCommand(manager),
+    workspace || commands.install ? "" : `COPY --chown=${user}:${user} . .`,
+    commands.build ? `RUN ${commands.build}` : pkg.scripts?.build ? `RUN ${runScript(manager, "build")}` : "",
   ];
+  let start: string | null = null;
   if (options.mode === "server") {
+    // With a start command set, nothing detectable is not an error.
+    const detected = await startCommand(dir, pkg, manager).catch(error => { if (!commands.start) throw error; return null; });
+    start = detected && (JSON.parse(detected) as string[]).join(" ");
     lines.push(
       "ENV NODE_ENV=production",
       `EXPOSE ${options.containerPort ?? 3000}`,
-      `CMD ${await startCommand(dir, pkg, manager)}`,
+      `CMD ${commands.start ? JSON.stringify(["/bin/sh", "-c", commands.start]) : detected}`,
     );
   }
   const fileName = options.fileName ?? "Dockerfile";
@@ -132,5 +140,13 @@ export async function generateDockerfile(dir: string, options: {
 
   const ignore = path.join(dir, ".dockerignore");
   if (!await exists(ignore)) await writeFile(ignore, "node_modules\n.git\n");
-  return { fileName, buildScript: Boolean(pkg.scripts?.build), args };
+  const info: BuildInfo = {
+    builder: "node",
+    language: manager.name === "bun" ? "Bun" : `Node.js ${base.split(":")[1].split("-")[0]} (${manager.name})`,
+    // The detected commands, also when the project overrides them.
+    install: installCommand(manager).replace(/^RUN (--mount=\S+ )*/, ""),
+    build: pkg.scripts?.build ? runScript(manager, "build") : null,
+    start,
+  };
+  return { fileName, buildScript: Boolean(commands.build || pkg.scripts?.build), args, info };
 }

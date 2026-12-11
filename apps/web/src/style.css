@@ -283,6 +283,7 @@ pre.commands { min-height: 0; margin: 0; padding: 10px 12px; border-radius: 8px;
 .domainRow { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--color-hairline); }
 .domainRow > div { display: grid; gap: 2px; min-width: 0; }
 .domainRow a { overflow-wrap: anywhere; }
+.domainRow > .actions { display: flex; flex: none; gap: 8px; }
 .dns { color: var(--color-fg-dim); }
 .dns::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; background: var(--color-fg-faint); }
 .dns-ok::before { background: var(--color-success); }
@@ -324,4 +325,27 @@ pre.commands { min-height: 0; margin: 0; padding: 10px 12px; border-radius: 8px;
   .funnels td:nth-child(2), .funnels td:nth-child(3) { grid-column: 1/-1; }
   .funnels td:last-child { grid-row: 1; grid-column: 2; }
   .funnels td:nth-child(3) { width: auto; }
+}
+
+/* Databases */
+.projectCatalog + .card { margin-top: 14px; }
+.secretValue { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.secretValue code { word-break: break-all; }
+.secretValue button { padding: .1rem .5rem; font-size: .8rem; }
+.deploymentEvent .badge { margin-left: .5rem; }
+.linkedVars { margin-bottom: 1rem; }
+.linkedVars h3 { margin-bottom: .25rem; }
+table.jobs { width: 100%; border-collapse: collapse; margin-top: .75rem; font-size: .9rem; }
+table.jobs th, table.jobs td { text-align: left; vertical-align: top; padding: .5rem .5rem .5rem 0; border-top: 1px solid var(--color-hairline); }
+table.jobs th { font-weight: 500; color: var(--color-fg-dim); border-top: 0; }
+table.jobs code { word-break: break-all; }
+.jobError { margin: .35rem 0 0; padding: .4rem .5rem; max-height: 8rem; overflow: auto; white-space: pre-wrap; font-size: .8rem; }
+.jobActions { white-space: nowrap; text-align: right; }
+.jobActions button + button { margin-left: .35rem; }
+.restoreDialog { border: 1px solid var(--color-error); }
+.restoreDialog .notice { display: block; }
+@media (max-width: 720px) {
+  table.jobs thead { display: none; }
+  table.jobs tr, table.jobs td { display: block; }
+  .jobActions { text-align: left; }
 }

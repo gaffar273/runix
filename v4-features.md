@@ -11,8 +11,8 @@ Status: ⬜ not started · 🟨 in progress · ✅ done
 | 1 | Custom domains | 🟨 |
 | 2 | Windows support | ✅ |
 | 3 | Run on any device: Docker Compose install, LAN mode, tunnels | 🟨 |
-| 4 | Auto-detect other languages (Python, Go, PHP, ...) | ⬜ |
-| 5 | One-click databases and backups | ⬜ |
+| 4 | Auto-detect other languages (Python, Go, PHP, ...) | 🟨 |
+| 5 | One-click databases and backups | 🟨 |
 | 6 | Several servers from one dashboard (SSH) | ⬜ |
 | 7 | Docker Compose apps and one-click apps | ⬜ |
 | 8 | Preview deployments for pull requests | ⬜ |
@@ -136,21 +136,76 @@ certificates), `lan` (plain HTTP) or `tunnel` (Cloudflare Tunnel). Docs: "Run an
       linux/amd64 and linux/arm64 on every push to `main`; the installer already accepted aarch64.
       arm64 images built and started under QEMU. Not yet run on a real Raspberry Pi.
 
-## 4. Auto-detect other languages
+## 4. Auto-detect other languages 🟨
 
 Deploy Python, Go, PHP, Ruby, Java, ... repositories with no Dockerfile.
 
-- [ ] Choose the builder: Nixpacks or Railpack
-- [ ] Use it when there is no Dockerfile and no package.json; keep the current Node path or replace it
-- [ ] Show the detected language and start command in the build log
-- [ ] Per-project overrides: install, build and start commands
+- [x] Choose the builder: **Railpack** (0.46.1, pinned in `Dockerfile` and `infra/install.sh`), not
+      Nixpacks. Railpack is the maintained one (released 2026-12-09; Nixpacks' last release is
+      v1.41.0 from 2025-10-24 and it is in maintenance mode). It fits the worker as it is: `railpack
+      prepare` writes a build plan and the worker's existing `docker build` runs it through Railpack's
+      BuildKit frontend image, so there is no second build daemon, only one static binary (amd64 and
+      arm64). It covers Python, Go, PHP, Ruby and Java, and takes project variables as BuildKit
+      secrets, which matches Runix's rule that secrets stay out of image layers.
+- [x] Use it when there is no Dockerfile and no package.json (`apps/worker/src/railpack.ts`,
+      `buildImage()` in `apps/worker/src/docker.ts`). The Dockerfile, Node.js and plain-static paths
+      are unchanged; a plain-static check now also steps aside when a language's project file is
+      present, and the CLI picks server mode for those folders.
+- [x] Show the detected language, versions and the install, build and start commands in the build
+      log, each marked `[detected]` or `[project setting]`. When nothing is recognised, or no start
+      command is found, the deployment fails with what to add or configure.
+- [x] Per-project overrides: install, build and start commands (Configuration → General;
+      `projects.install_command/build_command/start_command`, migration `018`). Each applies on its
+      own. Runix applies them to Railpack's plan itself rather than through Railpack's flags: its
+      install override dropped the language's setup (an overridden `pip install` built an image
+      without the virtualenv on `PATH`), and patching the plan keeps the detected defaults visible
+      as placeholders in the dashboard. A repository's own Dockerfile ignores them and says so.
+- [x] Docs: Builds, Other languages and Build and start commands in `infra/hosting.md`
+- [x] Tested locally (2026-12-11, amd64, `runix deploy` against a local stack): minimal Python
+      (Flask), Go, PHP, Ruby (Rack) and Java (Maven) apps build and answer through the proxy;
+      Node.js, a repository Dockerfile, plain static files and a Node static build still work; a PHP
+      folder with an `index.html` stays an app. Overrides: start only, install only, build only, all
+      three, and cleared again on Python; install on Go, Ruby, Java and PHP; start and install on
+      Node.js; build on a static build; a start command set in the dashboard and deployed from
+      there. An unrecognised folder and a Python folder with no start command fail with the hint.
+- [ ] Run `infra/install.sh` on a fresh VM (its Railpack step was only syntax-checked) and build
+      one app from the published arm64 image
 
-## 5. One-click databases and backups
+## 5. One-click databases and backups 🟨
 
-- [ ] Create Postgres, MySQL/MariaDB, Redis, MongoDB as managed containers with persistent volumes
-- [ ] Link a database to a project: put the connection URL in its environment automatically
-- [ ] Scheduled backups to a local folder or S3-compatible storage; restore from a backup
-- [ ] Optional public port for connecting from outside
+- [x] Create PostgreSQL, MySQL, MariaDB, Redis and MongoDB as managed containers with persistent
+      volumes (Databases in the sidebar; `packages/db/src/databases.ts`, `apps/api/src/databases.ts`,
+      migration `019`). Containers and volumes carry the install label and `runix.system=database`;
+      each account sees only its own, with a limit for accounts that are not admins.
+- [x] Link a database to a project: the connection URL goes into the project's environment under
+      `DATABASE_URL` / `REDIS_URL` / `MONGODB_URL` or a chosen name, for deployments, rollbacks and
+      serverless wake-ups. The dashboard shows which variable the app reads. The URL is never
+      logged; only your own projects can be linked.
+- [x] Private by default (no host port). The owner turns a public port on and off; the container is
+      recreated on its volume, and a port that is taken leaves the database running as before.
+- [x] Backups to a local folder or S3-compatible storage (`apps/worker/src/backups.ts`,
+      `packages/db/src/backup-storage.ts`, own SigV4 client in `packages/shared/src/s3.ts`): manual
+      and scheduled, with a number of scheduled backups to keep. Status, size and failure reasons
+      are on the database's page.
+- [x] Restore from either destination, into the database a backup came from or another of the same
+      engine. The dialog names the target, and the target's name must be typed to confirm.
+- [x] Docs: Databases and backups in `infra/hosting.md`
+- [x] Tested locally (2026-12-11): for each of the five engines, an app linked to the database wrote
+      two records, the container was recreated on its volume and the records were still there; a
+      backup to a local folder and one to S3 storage (Versity Gateway, which checks SigV4
+      signatures) were each restored after adding a record, and the data matched the backup; a
+      backup restored into a second database of the same engine; a truncated backup file failed
+      without changing data; deleting a database removed its container, volume and links. The
+      other selectable versions (PostgreSQL 16 and 18, MariaDB 10.11, Redis 8, MongoDB 7.0) kept
+      data across recreation. Also: a second account gets 404 on another account's databases,
+      projects and backups; passwords appear in no build log, image or service log; a failed S3
+      upload shows its reason; retention kept the newest two of three scheduled backups; the public
+      port (automatic, chosen, taken, off again); create, link, public port, backup and restore
+      through the dashboard.
+- [ ] Back up to and restore from a real provider (AWS S3, Cloudflare R2 or Backblaze B2: needs an
+      account and bucket); so far only a local S3-compatible server
+- [ ] Let a schedule fire on its own clock (the scheduler was tested by making backups due, not by
+      waiting an hour), and run databases under the Docker Compose stack and on arm64
 
 ## 6. Several servers from one dashboard
 

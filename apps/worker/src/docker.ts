@@ -5,7 +5,8 @@ import {
   containerLogs, dockerEnv, mappedPort, ownLabels, removeContainer, removeImage, runContainer, waitForReady,
   type ResourceLimits,
 } from "@runix/shared/container";
-import { generateDockerfile } from "./dockerfile.js";
+import { generateDockerfile, readPackageJson } from "./dockerfile.js";
+import { prepareRailpack, type BuildCommands, type BuildInfo } from "./railpack.js";
 
 export function runCommandStream(
   cmd: string,
@@ -42,34 +43,95 @@ export function runCommandStream(
   });
 }
 
-/** Builds an image from the checkout. Uses the repository's Dockerfile when it has one. */
+const hasOverrides = (commands: BuildCommands) => Boolean(commands.install || commands.build || commands.start);
+
+/**
+ * Builds an image from the checkout and says what it detected. In order:
+ * - the repository's Dockerfile (server mode);
+ * - a generated Dockerfile for Node.js/Bun when there is a package.json (and always for static builds);
+ * - Railpack for everything else: Python, Go, PHP, Ruby, Java, ...
+ * The project's install, build and start commands replace the detected ones one by one.
+ */
 export async function buildImage(buildDir: string, imageTag: string, options: {
   mode: "server" | "static"; containerPort?: number; envVars: Record<string, string>; labels: Record<string, string>;
-  onLog?: (chunk: string) => void; signal?: AbortSignal;
-}) {
-  const { onLog, envVars } = options;
-  let dockerfile = "Dockerfile";
-  let buildArgs: string[] = [];
+  commands?: BuildCommands; onLog?: (chunk: string) => void; signal?: AbortSignal;
+}): Promise<BuildInfo> {
+  const { onLog, envVars, commands = {} } = options;
+  let dockerfile = path.join(buildDir, "Dockerfile");
+  let extraArgs: string[] = [];
+  let extraEnv: NodeJS.ProcessEnv = {};
+  let cleanup = async () => {};
+  let info: BuildInfo;
   const ownDockerfile = options.mode === "server" && await access(path.join(buildDir, "Dockerfile")).then(() => true, () => false);
   if (ownDockerfile) {
     onLog?.("Using the repository's Dockerfile\n");
+    if (hasOverrides(commands)) {
+      onLog?.("The project's install, build and start commands are ignored: the repository's Dockerfile defines the build.\n");
+    }
+    info = { builder: "dockerfile", language: "Dockerfile", install: null, build: null, start: null };
+  } else if (options.mode === "server" && !await readPackageJson(buildDir)) {
+    const railpack = await prepareRailpack(buildDir, {
+      envVars, commands, containerPort: options.containerPort ?? 3000, onLog, signal: options.signal,
+    });
+    dockerfile = railpack.planFile;
+    extraArgs = railpack.args;
+    extraEnv = railpack.env;
+    cleanup = railpack.cleanup;
+    info = railpack.info;
   } else {
     const generated = await generateDockerfile(buildDir, {
-      mode: options.mode, containerPort: options.containerPort, buildEnv: envVars,
+      mode: options.mode, containerPort: options.containerPort, buildEnv: envVars, commands,
       fileName: options.mode === "static" ? "Dockerfile.runix-static" : "Dockerfile",
     });
-    dockerfile = generated.fileName;
-    buildArgs = generated.args;
+    dockerfile = path.join(buildDir, generated.fileName);
+    // Build args receive values from the Docker CLI's environment, never from its argument list.
+    const env = dockerEnv(Object.fromEntries(generated.args.map(name => [name, envVars[name]])), "--build-arg");
+    extraArgs = env.args;
+    extraEnv = env.env;
+    info = generated.info;
     onLog?.(`No Dockerfile found, generated one for this ${options.mode === "static" ? "static site" : "Node.js app"}\n`);
   }
+  logDetected(info, commands, options.mode, onLog);
 
-  // Build args receive values from the Docker CLI's environment, never from its argument list.
-  const env = dockerEnv(Object.fromEntries(buildArgs.map(name => [name, envVars[name]])), "--build-arg");
   // The janitor prunes only images (and the containers made from them) that carry this install's label.
   const labels = Object.entries({ ...options.labels, ...ownLabels() }).flatMap(([key, value]) => ["--label", `${key}=${value}`]);
-  await runCommandStream("docker", [
-    "build", "--progress=plain", "-f", path.join(buildDir, dockerfile), ...labels, ...env.args, "-t", imageTag, buildDir,
-  ], onLog, { signal: options.signal, env: { ...env.env, DOCKER_BUILDKIT: "1" } });
+  // Railpack's frontend ignores --label: build under a temporary tag, then stamp the labels on.
+  const builtTag = info.builder === "railpack" ? `${imageTag}-unlabelled` : imageTag;
+  try {
+    await runCommandStream("docker", [
+      "build", "--progress=plain", "-f", dockerfile, ...labels, ...extraArgs, "-t", builtTag, buildDir,
+    ], onLog, { signal: options.signal, env: { ...process.env, ...extraEnv, DOCKER_BUILDKIT: "1" } });
+    if (builtTag !== imageTag) await addLabels(builtTag, imageTag, labels, options.signal);
+  } finally {
+    await cleanup().catch(() => {});
+    if (builtTag !== imageTag) await removeImage(builtTag);
+  }
+  return info;
+}
+
+/** A metadata-only build (`FROM image` plus labels): it shares every layer with the original. */
+function addLabels(source: string, target: string, labels: string[], signal?: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    const child = spawn("docker", ["build", "-q", ...labels, "-t", target, "-"], {
+      env: { ...process.env, DOCKER_BUILDKIT: "1" }, windowsHide: true, signal,
+    });
+    let stderr = "";
+    child.stderr.on("data", chunk => { stderr += chunk; });
+    child.on("error", reject);
+    child.on("close", code => code === 0 ? resolve() : reject(new Error(`Labelling the image failed: ${stderr.trim()}`)));
+    child.stdin.end(`FROM ${source}\n`);
+  });
+}
+
+/** The build log's summary of what was detected and which commands run, marking the overrides. */
+function logDetected(info: BuildInfo, commands: BuildCommands, mode: "server" | "static", onLog?: (chunk: string) => void) {
+  if (info.builder === "dockerfile") return;
+  const line = (label: string, detected: string | null, override?: string | null) =>
+    `  ${label.padEnd(8)} ${override || detected || "(none)"}${override ? "   [project setting]" : detected ? "   [detected]" : ""}\n`;
+  onLog?.(`Detected: ${info.language}\n` +
+    line("Install", info.install, commands.install) +
+    line("Build", info.build, commands.build) +
+    (mode === "server" ? line("Start", info.start, commands.start) : ""));
 }
 
 export async function buildAndRunContainer(
@@ -80,6 +142,7 @@ export async function buildAndRunContainer(
     limits: ResourceLimits;
     containerPort?: number;
     envVars?: Record<string, string>;
+    commands?: BuildCommands;
     healthCheckPath?: string | null;
     onLog?: (chunk: string) => void;
     signal?: AbortSignal;
@@ -91,8 +154,9 @@ export async function buildAndRunContainer(
   const containerName = `runix-${slug}-${deploymentId}`;
 
   onLog?.(`\n--- Building Docker image: ${imageTag} ---\n`);
+  let info: BuildInfo;
   try {
-    await buildImage(buildDir, imageTag, { mode: "server", containerPort, envVars, labels, onLog, signal });
+    info = await buildImage(buildDir, imageTag, { mode: "server", containerPort, envVars, labels, commands: options.commands, onLog, signal });
   } catch (error) {
     await removeImage(imageTag);
     throw error;
@@ -109,7 +173,7 @@ export async function buildAndRunContainer(
       : `Waiting for the app to accept connections on port ${containerPort} (up to ${timeoutMs / 1000}s)...\n`);
     await waitForReady(containerName, port, { healthCheckPath: options.healthCheckPath, timeoutMs, signal });
     onLog?.("App is ready. Switching traffic.\n");
-    return { imageTag, containerName, port, url: `http://localhost:${port}` };
+    return { imageTag, containerName, port, url: `http://localhost:${port}`, info };
   } catch (error) {
     const output = await containerLogs(containerName);
     if (output) onLog?.(`\n--- Last output from the app ---\n${output}\n`);
