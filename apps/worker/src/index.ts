@@ -1,7 +1,7 @@
 import { rm } from "node:fs/promises";
 import { hostname } from "node:os";
 import { projectUrl } from "@runix/shared/domain";
-import { activateDeployment, db, githubRepo, loadInstanceId, migrate, repoToken } from "@runix/db";
+import { activateDeployment, db, githubRepo, linkedDatabaseEnv, loadInstanceId, migrate, repoToken } from "@runix/db";
 import { createRedisClient, DEPLOY_STREAM, enqueueDeployment, type RedisClient } from "@runix/queue";
 import { cloneRepo } from "./git.js";
 import { extractUpload } from "./archive.js";
@@ -10,6 +10,7 @@ import { buildAndRunContainer } from "./docker.js";
 import { buildStaticSite, isPlainStaticSite } from "./static.js";
 import { startIdleReaper } from "./reaper.js";
 import { pruneProjectArtifacts, startJanitor } from "./janitor.js";
+import { startDatabaseJobs } from "./backups.js";
 
 const GROUP = "runix-workers";
 // Unique per process, so several workers (or a restarted one) never share pending messages.
@@ -97,7 +98,8 @@ async function processMessage(redis: RedisClient, messageId: string, deploymentI
     const { rows: [project] } = await db.query(
       `SELECT d.id, d.project_id, d.commit_sha, d.status, d.source_archive, p.user_id,
               p.slug, p.repo_url, p.branch, p.deployment_mode, p.container_port, p.health_check_path,
-              p.env_vars, p.memory_limit_mb, p.cpu_limit, p.pids_limit
+              p.env_vars, p.memory_limit_mb, p.cpu_limit, p.pids_limit,
+              p.install_command, p.build_command, p.start_command
        FROM deployments d JOIN projects p ON d.project_id = p.id
        WHERE d.id = $1`,
       [deploymentId]
@@ -159,9 +161,17 @@ async function processMessage(redis: RedisClient, messageId: string, deploymentI
       await db.query("UPDATE deployments SET commit_sha = COALESCE(commit_sha, $2) WHERE id = $1", [deploymentId, checkout.commitSha]);
     }
 
-    const envVars = project.env_vars ?? {};
-    const options = { envVars, onLog: appendLog, signal: controller.signal };
-    if (project.deployment_mode !== "static" && await isPlainStaticSite(buildDir)) {
+    // Linked databases add their connection URLs (by name only in the log: the values are secrets).
+    const linked = await linkedDatabaseEnv(project.project_id);
+    const overridden = Object.keys(linked).filter(name => project.env_vars?.[name] !== undefined);
+    if (Object.keys(linked).length) {
+      appendLog(`Linked databases provide: ${Object.keys(linked).join(", ")}` +
+        (overridden.length ? ` (replacing the project's own ${overridden.join(", ")})` : "") + "\n");
+    }
+    const envVars: Record<string, string> = { ...project.env_vars ?? {}, ...linked };
+    const commands = { install: project.install_command, build: project.build_command, start: project.start_command };
+    const options = { envVars, commands, onLog: appendLog, signal: controller.signal };
+    if (project.deployment_mode !== "static" && await isPlainStaticSite(buildDir, commands)) {
       // Activation, routing and rollback all read the project's mode, so the switch is saved.
       await db.query("UPDATE projects SET deployment_mode = 'static' WHERE id = $1", [project.project_id]);
       appendLog(`\nNo Dockerfile or package.json, but an index.html: this is a static site. ` +
@@ -180,6 +190,9 @@ async function processMessage(redis: RedisClient, messageId: string, deploymentI
           }),
         };
 
+    // The dashboard shows what was detected next to the command overrides.
+    await db.query("UPDATE projects SET build_info = $2 WHERE id = $1", [project.project_id, JSON.stringify(deployed.info)])
+      .catch(() => {});
     controller.signal.throwIfAborted();
     await activateDeployment(redis, project.project_id, deploymentId, deployed.type === "static"
       ? deployed
@@ -266,6 +279,7 @@ async function startWorker() {
 
   await startIdleReaper();
   startJanitor();
+  startDatabaseJobs();
   console.log(`Worker ${CONSUMER} listening for deployments...`);
 
   let lastRecovery = 0;

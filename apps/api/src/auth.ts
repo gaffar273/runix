@@ -66,7 +66,8 @@ function recordFailure(key: string) {
 const PUBLIC = new Set(["GET /health", "POST /webhooks/github", "GET /auth/config", "POST /auth/login", "POST /auth/signup",
   "GET /internal/instance"]);
 const PROJECT_ROUTES = new Set(["/projects/:id", "/projects/:id/rollback", "/projects/:id/config", "/projects/:id/deployments",
-  "/projects/:id/metrics", "/projects/:id/uploads", "/projects/:id/domains", "/projects/:id/domains/:hostname"]);
+  "/projects/:id/metrics", "/projects/:id/uploads", "/projects/:id/domains", "/projects/:id/domains/:hostname",
+  "/projects/:id/databases"]);
 const DEPLOYMENT_ROUTES = new Set(["/deployments/:id", "/deployments/:id/logs", "/deployments/:id/cancel", "/deployments/:id/runtime-logs"]);
 const ROOT_ONLY = new Set(["/internal/tls"]);
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

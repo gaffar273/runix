@@ -1,4 +1,4 @@
-import { withServerlessProject } from "@runix/db";
+import { projectEnv, withServerlessProject } from "@runix/db";
 import type { createRedisClient } from "@runix/queue";
 import { appHost, changeContainerState, containerState, mappedPort, runContainer, waitForPort } from "@runix/shared/container";
 
@@ -24,7 +24,7 @@ export function serverlessResolver(redis: ReturnType<typeof createRedisClient>) 
       const internalPort = d.runtime_config?.port ?? d.container_port;
       if (!state) {
         if (!d.image_tag) throw new Error(`Missing image tag for deployment ${d.id}`);
-        await runContainer(d.container_name, d.image_tag, internalPort, d.runtime_config?.env ?? d.env_vars, d);
+        await runContainer(d.container_name, d.image_tag, internalPort, d.runtime_config?.env ?? await projectEnv(projectId, d.env_vars, client), d);
       } else if (!state.running) {
         await changeContainerState("start", d.container_name);
       }
