@@ -9,6 +9,7 @@ import { Account, AdminSettings, api, AuthGate, KeySettings, logout, runtimeLogs
 import { GithubReturn, GithubSettings, RepoPicker, slugify } from "./github.jsx";
 import { TunnelSettings } from "./tunnel.jsx";
 import { FunnelSettings } from "./funnel.jsx";
+import { DatabaseDetail, DatabaseList, engineLabels } from "./databases.jsx";
 
 function ResourceLimitFields({ config, onChange, disabled }) {
   return <fieldset disabled={disabled}>
@@ -90,6 +91,47 @@ function CreateProject({ onCreate, onCancel }) {
   </form></>;
 }
 
+const builderLabels = { railpack: "Railpack", node: "Runix's Node.js build", dockerfile: "the repository's Dockerfile", static: "static files" };
+
+/**
+ * Install, build and start commands. Each one is optional: an empty field keeps what the build
+ * detected (shown as the placeholder), so changing one command keeps the defaults for the others.
+ */
+function BuildCommandFields({ config, mode, onChange, disabled }) {
+  const info = config.buildInfo;
+  const fields = [["install", "Install command", "pip install -r requirements.txt"], ["build", "Build command", "npm run build"],
+    ...(mode === "static" ? [] : [["start", "Start command", "gunicorn app:app"]])];
+  return <fieldset disabled={disabled}>
+    <legend>Build and start commands</legend>
+    <p className="empty">{info ? <>Last build: <strong>{info.language}</strong>, built with {builderLabels[info.builder] ?? info.builder}.</> :
+      "Runix detects these on the first deployment."} Leave a field empty to keep the detected command.
+      {info?.builder === "dockerfile" && " This repository has a Dockerfile, which defines the build: these commands are ignored."}</p>
+    {fields.map(([name, label, example]) => <label key={name}>{label}
+      <input spellCheck="false" maxLength="2000" value={config[name]} onChange={event => onChange(name, event.target.value)}
+        placeholder={info?.[name] ? "Detected: " + info[name] : info ? "None detected" : "Detected automatically (for example " + example + ")"} />
+    </label>)}
+    <small className="empty">Changes apply on the next deployment. Apps should listen on <code>0.0.0.0</code> and the port in <code>$PORT</code>.</small>
+  </fieldset>;
+}
+
+/** The variables linked databases put into this project's environment (names only). */
+function LinkedDatabases({ project }) {
+  const [links, setLinks] = useState(null);
+  useEffect(() => {
+    let current = true;
+    api("/projects/" + project.id + "/databases").then(rows => { if (current) setLinks(rows); }, () => {});
+    return () => { current = false; };
+  }, [project.id]);
+  if (!links?.length) return null;
+  return <div className="linkedVars">
+    <h3>From linked databases</h3>
+    {links.map(link => <div className="domainRow" key={link.id}>
+      <div><code>{link.env_var}</code> <small className="empty">connection URL of <a href={"#database/" + link.id}>{link.name}</a> ({engineLabels[link.engine]})</small></div>
+    </div>)}
+    <p className="empty">Set when the app starts. Read the variable in your app; redeploy after linking or unlinking.</p>
+  </div>;
+}
+
 // Adapted from Coolify's shared environment-variable view and general settings.
 function Config({ project, variables }) {
   const [config, setConfig] = useState(null);
@@ -105,6 +147,8 @@ function Config({ project, variables }) {
         healthCheckPath: data.health_check_path ?? "",
         memoryLimitMb: data.memory_limit_mb, cpuLimit: data.cpu_limit, pidsLimit: data.pids_limit,
         timeout: data.idle_timeout_sec,
+        install: data.install_command ?? "", build: data.build_command ?? "", start: data.start_command ?? "",
+        buildInfo: data.build_info,
         vars: Object.entries(data.env_vars).map(([key, value]) => ({ id: crypto.randomUUID(), key, value }))
       });
     }).catch(err => { if (current) setError(err.message); });
@@ -133,10 +177,12 @@ function Config({ project, variables }) {
     try {
       const envVars = Object.fromEntries(config.vars.map(({ key, value }) => [key, value]));
       if (variables && Object.keys(envVars).length !== config.vars.length) throw new Error("Use a different name for each variable.");
-      const changes = variables ? { envVars } : {
+      const commands = { installCommand: config.install.trim(), buildCommand: config.build.trim() };
+      const changes = variables ? { envVars } : project.deployment_mode === "static" ? commands : {
         containerPort: Number(config.port), memoryLimitMb: Number(config.memoryLimitMb),
         healthCheckPath: config.healthCheckPath.trim(),
         cpuLimit: Number(config.cpuLimit), pidsLimit: Number(config.pidsLimit),
+        ...commands, startCommand: config.start.trim(),
       };
       if (!variables && project.deployment_mode === "serverless") changes.idleTimeoutSec = Number(config.timeout);
       await api("/projects/" + project.id + "/config", "PATCH", changes);
@@ -148,8 +194,9 @@ function Config({ project, variables }) {
   return <form className="card editor" onSubmit={save}>
     <div className="sectionTitle">
       <h2>{variables ? "Environment variables" : "General"}</h2>
-      {config && (variables || project.deployment_mode !== "static") && <button disabled={busy}>Save</button>}
+      {config && <button disabled={busy}>Save</button>}
     </div>
+    {variables && <LinkedDatabases project={project} />}
     {variables && config && <>
       <fieldset disabled={busy}>
         {config.vars.length === 0 && <p className="empty">No environment variables configured.</p>}
@@ -167,6 +214,8 @@ function Config({ project, variables }) {
         <div><dt>Deployment mode</dt><dd>{project.deployment_mode === "static" ? "Static site" : project.deployment_mode === "serverless" ? "Serverless" : "Server"}</dd></div>
       </dl>
       {config && project.deployment_mode === "serverless" && <label>Idle timeout (seconds)<input type="number" min="1" max="2147483647" required value={config.timeout} onChange={event => setConfig({ ...config, timeout: event.target.value })} /></label>}
+      {config && <BuildCommandFields config={config} mode={project.deployment_mode} disabled={busy}
+        onChange={(name, value) => setConfig({ ...config, [name]: value })} />}
       {config && project.deployment_mode !== "static" && <ResourceLimitFields config={config} disabled={busy}
         onChange={(name, value) => setConfig({ ...config, [name]: value })} />}
       {config && project.deployment_mode !== "static" && <label>Container port<input className="port" type="number" min="1" max="65535" required value={config.port} onChange={event => setConfig({ ...config, port: event.target.value })} /></label>}
@@ -175,7 +224,7 @@ function Config({ project, variables }) {
         <small className="empty">A new version only receives traffic once this path answers 2xx/3xx. Leave empty to wait until the port accepts connections.</small>
       </label>}
     </>}
-    {!config && !error && (variables || project.deployment_mode !== "static") && <p>Loading configuration…</p>}
+    {!config && !error && <p>Loading configuration…</p>}
     {error && <p role="alert">{error}</p>}
     {message && <span role="status">{message}</span>}
     {!variables && <div className="dangerZone">
@@ -754,6 +803,7 @@ function Sidebar({ projects, project, route, page, detail }) {
   const entries = [
     ["#overview", "Dashboard"],
     ["#deployments", "Deployments"],
+    ["#databases", "Databases"],
     ["#settings", "Settings"],
     ["#new", "New project"],
     ...(project ? [
@@ -778,9 +828,10 @@ function Sidebar({ projects, project, route, page, detail }) {
       <a className={"nav " + (page === "deployments" ? "active" : "")} href={projectLink + "/deployments"}>Deployments</a>
       <a className={"nav " + (page === "settings" && detail === "environment" ? "active" : "")} href={projectLink + "/settings/environment"}>Environment variables</a>
     </nav> : <nav className="sideNavigation" aria-label="Workspace">
-      <a className={"nav " + (!creating && route !== "deployments" && route !== "settings" ? "active" : "")} href="#overview">▦ <span>Dashboard</span></a>
+      <a className={"nav " + (!creating && route !== "deployments" && route !== "settings" && !route.startsWith("database") ? "active" : "")} href="#overview">▦ <span>Dashboard</span></a>
       <a className={"nav " + (route === "settings" ? "active" : "")} href="#settings">⚙ <span>Settings</span></a>
       <a className={"nav " + (route === "deployments" ? "active" : "")} href="#deployments">↥ <span>Deployments</span></a>
+      <a className={"nav " + (route.startsWith("database") ? "active" : "")} href="#databases">⛁ <span>Databases</span></a>
       <a className={"nav " + (creating ? "active" : "")} href="#new">＋ <span>New project</span></a>
       <small className="group">Projects</small>
       {projects.map(item => <a key={item.id} className="nav" href={"#project/" + item.id}><i className="navDot" />{item.name}</a>)}
@@ -849,13 +900,15 @@ function Dashboard() {
   const creating = route === "new";
   const deploymentsOnly = route === "deployments";
   const settings = route === "settings";
-  const home = !creating && !project && !deploymentsOnly && !settings;
+  const databases = route === "databases";
+  const databaseId = route.startsWith("database/") ? id : null;
+  const home = !creating && !project && !deploymentsOnly && !settings && !databases && !databaseId;
   return <div className={"shell " + (collapsed ? "collapsed" : "")}>
     <Sidebar projects={projects ?? []} project={project} route={route} page={page} detail={detail} />
     <div className="content"><header>
       <button aria-label="Toggle sidebar" aria-expanded={!collapsed} className="toggle" onClick={() => setCollapsed(!collapsed)}>◧</button>
       <span className="divider">/</span><a href="#overview">Workspace</a>
-      {!home && <><span className="divider">/</span><span className="crumb">{project?.name || (settings ? "Settings" : deploymentsOnly ? "Deployments" : "New project")}</span></>}
+      {!home && <><span className="divider">/</span><span className="crumb">{project?.name || (settings ? "Settings" : deploymentsOnly ? "Deployments" : databases || databaseId ? "Databases" : "New project")}</span></>}
       <button className="quiet themeToggle" type="button" aria-label={"Switch to " + nextTheme + " theme"} onClick={() => setTheme(nextTheme)}>
         <span aria-hidden="true">{nextTheme === "light" ? "☀" : "☾"}</span>
         {nextTheme === "light" ? "Light mode" : "Dark mode"}
@@ -863,7 +916,8 @@ function Dashboard() {
       <UserMenu />
     </header>
     <main><GithubReturn />{error && <p role="alert">{error} <button onClick={load}>Retry</button></p>}
-      {settings ? <><Account /><AdminSettings /><GithubSettings /><TunnelSettings /><FunnelSettings /><KeySettings /></> : creating ? <CreateProject onCancel={() => { location.hash = "overview"; }} onCreate={async p => { await load(); location.hash = "project/" + p.id; }} /> :
+      {databases ? <DatabaseList projects={projects ?? []} /> : databaseId ? <DatabaseDetail key={databaseId} id={databaseId} projects={projects ?? []} /> :
+        settings ? <><Account /><AdminSettings /><GithubSettings /><TunnelSettings /><FunnelSettings /><KeySettings /></> : creating ? <CreateProject onCancel={() => { location.hash = "overview"; }} onCreate={async p => { await load(); location.hash = "project/" + p.id; }} /> :
         project ? <Project key={project.id} project={project} page={page} detail={detail} refreshProjects={load} /> : projects ? <Workspace projects={projects} deploymentsOnly={deploymentsOnly} /> : !error && <p>Loading projects…</p>}
     </main></div></div>;
 }
