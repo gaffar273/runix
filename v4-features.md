@@ -11,7 +11,7 @@ Status: ⬜ not started · 🟨 in progress · ✅ done
 | 1 | Custom domains | ✅ |
 | 2 | Windows support | ✅ |
 | 3 | Run on any device: Docker Compose install, LAN mode, tunnels | 🟨 |
-| 4 | Auto-detect other languages (Python, Go, PHP, ...) | 🟨 |
+| 4 | Auto-detect other languages (Python, Go, PHP, ...) | ✅ |
 | 5 | One-click databases and backups | 🟨 |
 | 6 | Several servers from one dashboard (SSH) | ⬜ |
 | 7 | Docker Compose apps and one-click apps | ⬜ |
@@ -140,7 +140,7 @@ certificates), `lan` (plain HTTP) or `tunnel` (Cloudflare Tunnel). Docs: "Run an
       linux/amd64 and linux/arm64 on every push to `main`; the installer already accepted aarch64.
       arm64 images built and started under QEMU. Not yet run on a real Raspberry Pi.
 
-## 4. Auto-detect other languages 🟨
+## 4. Auto-detect other languages ✅
 
 Deploy Python, Go, PHP, Ruby, Java, ... repositories with no Dockerfile.
 
@@ -185,8 +185,9 @@ Deploy Python, Go, PHP, Ruby, Java, ... repositories with no Dockerfile.
         image; the janitor prunes its cache.
 - [x] arm64 under Docker Compose (same workflow, `ubuntu-24.04-arm`): the Runix image built for
       arm64 builds and serves the Python app.
-- [ ] Rerun the workflow against the published images once the fixes above are on `main`
-      (`gh workflow run e2e.yml -f image_tag=latest`): the published image predates them
+- [x] Reran the workflow against the published images once the fixes were on `main` (2026-12-11,
+      run 48812311564, `image_tag=latest`): the published arm64 and amd64 images built the Python
+      app on Docker 28 through the `runix-railpack` builder, and the databases checks passed again.
 
 ## 5. One-click databases and backups 🟨
 
