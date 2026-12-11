@@ -18,6 +18,7 @@ npm-debug.log*
 /tmp/
 /data/static/
 /data/uploads/
+/data/backups/
 
 # OS metadata
 .DS_Store

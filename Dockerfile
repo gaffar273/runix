@@ -14,6 +14,23 @@ FROM node:24-alpine AS runix
 # The worker builds and runs apps with the host's Docker (its socket is mounted): it needs the
 # Docker CLI with BuildKit, and Git to clone repositories.
 RUN apk add --no-cache docker-cli docker-cli-buildx git openssl tini
+# Railpack plans builds for repositories without a Dockerfile or package.json (Python, Go, PHP,
+# Ruby, Java, ...); Docker's own BuildKit runs the plan through Railpack's frontend image.
+ARG RAILPACK_VERSION=0.46.1
+ARG TARGETARCH
+RUN set -eu; \
+    case "${TARGETARCH:-amd64}" in amd64) arch=x86_64 ;; arm64) arch=arm64 ;; *) echo "No Railpack build for $TARGETARCH" >&2; exit 1 ;; esac; \
+    file="railpack-v${RAILPACK_VERSION}-${arch}-unknown-linux-musl.tar.gz"; \
+    cd /tmp; \
+    base="https://github.com/railwayapp/railpack/releases/download/v${RAILPACK_VERSION}"; \
+    for attempt in 1 2 3; do \
+      wget -q -T 60 "$base/$file" "$base/checksums.txt" && break; \
+      [ "$attempt" = 3 ] && exit 1; rm -f "$file" checksums.txt; sleep 5; \
+    done; \
+    grep " ${file}\$" checksums.txt | sha256sum -c -; \
+    tar -xzf "$file" -C /usr/local/bin railpack; \
+    rm -f "$file" checksums.txt; \
+    railpack --version
 WORKDIR /srv/runix
 COPY --from=build /srv/runix /srv/runix
 COPY infra/docker/entrypoint.sh /usr/local/bin/runix-entrypoint
