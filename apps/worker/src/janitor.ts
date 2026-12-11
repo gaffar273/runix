@@ -4,6 +4,7 @@ import { promisify } from "node:util";
 import { readdir, rm, stat } from "node:fs/promises";
 import { db } from "@runix/db";
 import { instanceId, removeContainer, removeImage } from "@runix/shared/container";
+import { RAILPACK_BUILDER } from "./docker.js";
 
 const docker = promisify(execFile);
 
@@ -83,6 +84,8 @@ async function sweep() {
   // Build cache has no labels, so that prune is engine-wide; it only makes later builds slower.
   await docker("docker", ["image", "prune", "-f", "--filter", `label=runix.instance=${instanceId()}`]).catch(() => {});
   await docker("docker", ["builder", "prune", "-f", "--filter", "until=72h"]).catch(() => {});
+  // Railpack builds on engines with the classic image store keep their cache in this builder.
+  await docker("docker", ["buildx", "prune", "-f", "--builder", RAILPACK_BUILDER, "--filter", "until=72h"]).catch(() => {});
 }
 
 export function startJanitor() {

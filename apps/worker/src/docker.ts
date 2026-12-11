@@ -1,5 +1,6 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import path from "node:path";
+import { promisify } from "node:util";
 import { access } from "node:fs/promises";
 import {
   containerLogs, dockerEnv, mappedPort, ownLabels, removeContainer, removeImage, runContainer, waitForReady,
@@ -7,6 +8,36 @@ import {
 } from "@runix/shared/container";
 import { generateDockerfile, readPackageJson } from "./dockerfile.js";
 import { prepareRailpack, type BuildCommands, type BuildInfo } from "./railpack.js";
+
+const exec = promisify(execFile);
+
+/** BuildKit in a container of its own, for Railpack builds on engines with the classic image store. */
+export const RAILPACK_BUILDER = "runix-railpack";
+let railpackBuilder: Promise<string[]> | undefined;
+
+/**
+ * The `docker` arguments that start a Railpack build. Railpack's frontend uses BuildKit merge
+ * operations, which Docker's built-in builder allows only with the containerd image store: the
+ * default from Docker 29 and in Docker Desktop, but not on older engines or on servers upgraded
+ * from one. There the build runs on a `docker-container` builder and the image is loaded back.
+ */
+function railpackBuild(onLog?: (chunk: string) => void): Promise<string[]> {
+  railpackBuilder ??= (async () => {
+    const { stdout } = await exec("docker", ["info", "--format", "{{json .DriverStatus}}"], { windowsHide: true });
+    if (stdout.includes("io.containerd.snapshotter")) return ["build"];
+    // The builder's container outlives this process and is reused by name when it is recreated.
+    await exec("docker", ["buildx", "inspect", RAILPACK_BUILDER], { windowsHide: true }).catch(() =>
+      exec("docker", ["buildx", "create", "--name", RAILPACK_BUILDER, "--driver", "docker-container"], { windowsHide: true }));
+    return ["buildx", "build", "--builder", RAILPACK_BUILDER, "--load"];
+  })();
+  railpackBuilder.catch(() => { railpackBuilder = undefined; });
+  return railpackBuilder.then(args => {
+    if (args[0] === "buildx") {
+      onLog?.(`Docker uses its classic image store: building with BuildKit in a container (builder ${RAILPACK_BUILDER})\n`);
+    }
+    return args;
+  });
+}
 
 export function runCommandStream(
   cmd: string,
@@ -98,8 +129,9 @@ export async function buildImage(buildDir: string, imageTag: string, options: {
   // Railpack's frontend ignores --label: build under a temporary tag, then stamp the labels on.
   const builtTag = info.builder === "railpack" ? `${imageTag}-unlabelled` : imageTag;
   try {
+    const build = info.builder === "railpack" ? await railpackBuild(onLog) : ["build"];
     await runCommandStream("docker", [
-      "build", "--progress=plain", "-f", dockerfile, ...labels, ...extraArgs, "-t", builtTag, buildDir,
+      ...build, "--progress=plain", "-f", dockerfile, ...labels, ...extraArgs, "-t", builtTag, buildDir,
     ], onLog, { signal: options.signal, env: { ...process.env, ...extraEnv, DOCKER_BUILDKIT: "1" } });
     if (builtTag !== imageTag) await addLabels(builtTag, imageTag, labels, options.signal);
   } finally {
