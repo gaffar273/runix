@@ -123,11 +123,11 @@ restore() { # restore DB_ID NAME BACKUP_ID
 }
 
 step_databases() {
-  log "Backup destinations: the default local folder and S3 storage (MinIO)"
+  log "Backup destinations: the default local folder and S3 storage (SeaweedFS)"
   local local_dest s3_dest
   local_dest=$(call POST /backup-destinations '{"name":"local","kind":"local"}' | jq -r .id)
   s3_dest=$(call POST /backup-destinations "$(jq -n --arg e "${E2E_S3_ENDPOINT:?}" \
-    '{name: "minio", kind: "s3", endpoint: $e, bucket: "runix-e2e", region: "us-east-1",
+    '{name: "seaweedfs", kind: "s3", endpoint: $e, bucket: "runix-e2e", region: "us-east-1",
       accessKeyId: "e2eaccess", secretAccessKey: "e2esecret-0123456789", forcePathStyle: true}')" | jq -r .id)
   call POST "/backup-destinations/$s3_dest/test"; echo
 
