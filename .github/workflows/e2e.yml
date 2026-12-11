@@ -3,7 +3,7 @@ name: End-to-end (fresh VM, Compose, arm64)
 # Run by hand (Actions → this workflow → Run workflow, or `gh workflow run e2e.yml`). Each job
 # gets a fresh GitHub-hosted VM, on amd64 and on arm64:
 #   installer: infra/install.sh on the VM, then a Railpack build of a Python app
-#   compose:   the published images under Docker Compose, the same app, the five database
+#   compose:   the published images (or this branch, built) under Docker Compose, the same app, the five database
 #              engines with backups to a local folder and to S3 storage (MinIO), and a
 #              scheduled backup left to fire on the worker's own clock (about an hour)
 on:
@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       image_tag:
-        description: Published image tag for the Compose job (latest, or a commit SHA on main)
+        description: Image for the Compose job (latest or a commit SHA on main for a published image; source to build this branch)
         default: latest
       scheduled_backup:
         description: Wait for the hourly scheduled backup (adds about an hour)
@@ -64,7 +64,7 @@ jobs:
         run: sudo journalctl -u runix@api -u runix@worker -u runix@proxy -u caddy --no-pager -n 300
 
   compose:
-    name: Compose with published images (${{ matrix.arch }})
+    name: Compose, databases, backups (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
     strategy:
@@ -74,7 +74,8 @@ jobs:
           - { arch: amd64, runner: ubuntu-24.04 }
           - { arch: arm64, runner: ubuntu-24.04-arm }
     env:
-      RUNIX_VERSION: ${{ inputs.image_tag || 'latest' }}
+      # Pushes to the e2e-install branch test that branch's code, built here.
+      RUNIX_VERSION: ${{ inputs.image_tag || 'source' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -82,9 +83,13 @@ jobs:
           node-version: 24
           cache: npm
 
-      - name: Start Runix from the published images
+      - name: Start Runix
         run: |
-          docker compose pull --quiet
+          if [ "$RUNIX_VERSION" = source ]; then
+            docker compose build --pull
+          else
+            docker compose pull --quiet
+          fi
           docker image inspect "ghcr.io/${{ github.repository_owner }}/runix:$RUNIX_VERSION" \
             --format 'runix image: {{.Os}}/{{.Architecture}}' | tee /dev/stderr | grep -q "/${{ matrix.arch }}$"
           docker compose up -d --no-build
