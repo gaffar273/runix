@@ -5,9 +5,17 @@ import { cp, lstat, mkdir, rm } from "node:fs/promises";
 import { removeImage } from "@runix/shared/container";
 import { buildImage } from "./docker.js";
 import { readPackageJson } from "./dockerfile.js";
+import type { BuildCommands, BuildInfo } from "./railpack.js";
 
 const docker = promisify(execFile);
 const OUTPUT_DIRS = ["dist", "build", "out", "public"];
+/**
+ * Files that mark an app in another language: such a repository is built with Railpack, even
+ * when it also has an index.html (templates, a docs folder, a PHP site's static page, ...).
+ */
+const LANGUAGE_FILES = ["requirements.txt", "pyproject.toml", "Pipfile", "setup.py", "main.py", "app.py", "go.mod",
+  "go.work", "main.go", "composer.json", "index.php", "Gemfile", "config.ru", "pom.xml", "build.gradle",
+  "build.gradle.kts", "gradlew", "Cargo.toml", "mix.exs", "deno.json", "deno.jsonc", "gleam.toml", "build.zig"];
 
 async function statIfExists(filePath: string) {
   try {
@@ -28,14 +36,17 @@ async function findSiteRoot(dir: string, candidates: string[]) {
 }
 
 /**
- * True for a plain HTML site: no Dockerfile, no package.json, and an index.html at the
- * repository root or in one of the usual output folders. Such a repository cannot run as a
- * server, but publishes as a static site without a build.
+ * True for a plain HTML site: no Dockerfile, no package.json, no other language's project files,
+ * no start command set for the project, and an index.html at the repository root or in one of
+ * the usual output folders. Such a repository cannot run as a server, but publishes as a static
+ * site without a build.
  */
-export async function isPlainStaticSite(dir: string) {
+export async function isPlainStaticSite(dir: string, commands: BuildCommands = {}) {
   const absDir = path.resolve(dir);
-  if (await statIfExists(path.join(absDir, "Dockerfile"))) return false;
-  if (await statIfExists(path.join(absDir, "package.json"))) return false;
+  if (commands.start) return false;
+  for (const file of ["Dockerfile", "package.json", ...LANGUAGE_FILES]) {
+    if (await statIfExists(path.join(absDir, file))) return false;
+  }
   return Boolean(await findSiteRoot(absDir, [...OUTPUT_DIRS, "."]));
 }
 
@@ -45,13 +56,13 @@ export async function isPlainStaticSite(dir: string) {
  * The build output is then copied out of a stopped container.
  */
 async function buildInImage(slug: string, deploymentId: string, buildDir: string, envVars: Record<string, string>,
-  onLog?: (chunk: string) => void, signal?: AbortSignal) {
+  commands: BuildCommands, onLog?: (chunk: string) => void, signal?: AbortSignal) {
   const imageTag = `runix-static-${slug}:${deploymentId}`;
   const container = `runix-static-${slug}-${deploymentId}`;
   const outputDir = path.join(buildDir, ".runix-output");
   try {
-    await buildImage(buildDir, imageTag, {
-      mode: "static", envVars, onLog, signal,
+    const info = await buildImage(buildDir, imageTag, {
+      mode: "static", envVars, commands, onLog, signal,
       labels: { "runix.project": slug, "runix.deployment": deploymentId },
     });
     await docker("docker", ["create", "--name", container, imageTag]);
@@ -61,7 +72,7 @@ async function buildInImage(slug: string, deploymentId: string, buildDir: string
       const copied = await docker("docker", ["cp", `${container}:/app/${dir}`, path.join(outputDir, dir)]).then(() => true, () => false);
       if (copied) onLog?.(`Copied build output /app/${dir}\n`);
     }
-    return outputDir;
+    return { outputDir, info };
   } finally {
     await docker("docker", ["rm", "-f", container]).catch(() => {});
     await removeImage(imageTag);
@@ -74,6 +85,7 @@ export async function buildStaticSite(
   buildDir: string,
   options?: {
     envVars?: Record<string, string>;
+    commands?: BuildCommands;
     onLog?: (chunk: string) => void;
     signal?: AbortSignal;
   }
@@ -83,22 +95,28 @@ export async function buildStaticSite(
     throw new Error("Invalid slug or deployment ID for a static site");
   }
 
-  const { envVars = {}, onLog, signal } = options ?? {};
+  const { envVars = {}, commands = {}, onLog, signal } = options ?? {};
   const absBuildDir = path.resolve(buildDir);
   const pkg = await readPackageJson(absBuildDir);
 
   let sourceDir: string | undefined;
-  if (pkg?.scripts?.build) {
+  let info: BuildInfo;
+  if (pkg && (pkg.scripts?.build || commands.build)) {
     onLog?.("\n--- Building static site ---\n");
-    const outputDir = await buildInImage(slug, deploymentId, absBuildDir, envVars, onLog, signal);
-    sourceDir = await findSiteRoot(outputDir, OUTPUT_DIRS);
+    const built = await buildInImage(slug, deploymentId, absBuildDir, envVars, commands, onLog, signal);
+    info = built.info;
+    sourceDir = await findSiteRoot(built.outputDir, OUTPUT_DIRS);
   } else {
     onLog?.("\n--- No build script found, publishing static files directly ---\n");
+    if (commands.install || commands.build) {
+      onLog?.("The project's install and build commands need a package.json in static mode; they were not run.\n");
+    }
+    info = { builder: "static", language: "Static files", install: null, build: null, start: null };
     sourceDir = await findSiteRoot(absBuildDir, [...OUTPUT_DIRS, "."]);
   }
   if (!sourceDir) {
     throw new Error(`Static build output must contain an index.html file in one of: ${OUTPUT_DIRS.join(", ")}` +
-      (pkg?.scripts?.build ? "" : ", or the repository root"));
+      (info.builder === "static" ? ", or the repository root" : ""));
   }
 
   const projectDir = path.resolve("data", "static", slug);
@@ -113,8 +131,8 @@ export async function buildStaticSite(
         const name = path.basename(src).toLowerCase();
         if (src === sourceDir) return true;
         if (name === "node_modules" || (name.startsWith(".") && name !== ".well-known")) return false;
-        const info = await lstat(src);
-        return info.isFile() || info.isDirectory();
+        const stats = await lstat(src);
+        return stats.isFile() || stats.isDirectory();
       },
     });
   } catch (error) {
@@ -123,5 +141,5 @@ export async function buildStaticSite(
   }
 
   onLog?.(`\n--- Static assets published to ${staticDir} ---\n`);
-  return { staticDir };
+  return { staticDir, info };
 }

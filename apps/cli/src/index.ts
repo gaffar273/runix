@@ -247,10 +247,19 @@ function slugify(value: string) {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 50).replace(/-+$/, "") || "app";
 }
 
-/** Server for anything with a start command or a Dockerfile, static for a front-end build or plain HTML. */
+/** Project files of the languages Runix builds with Railpack (Python, Go, PHP, Ruby, Java, ...). */
+const LANGUAGE_FILES = ["requirements.txt", "pyproject.toml", "Pipfile", "setup.py", "main.py", "app.py", "go.mod",
+  "go.work", "main.go", "composer.json", "index.php", "Gemfile", "config.ru", "pom.xml", "build.gradle",
+  "build.gradle.kts", "gradlew", "Cargo.toml", "mix.exs", "deno.json", "deno.jsonc", "gleam.toml", "build.zig"];
+
+/**
+ * Server for anything with a start command, a Dockerfile or another language's project files;
+ * static for a front-end build or plain HTML.
+ */
 async function detectMode(dir: string) {
   const has = (file: string) => lstat(path.join(dir, file)).then(() => true, () => false);
   if (await has("Dockerfile")) return "server";
+  for (const file of LANGUAGE_FILES) if (await has(file)) return "server";
   const pkg = JSON.parse(await readFile(path.join(dir, "package.json"), "utf8").catch(() => "null"));
   if (pkg) {
     if (pkg.scripts?.start) return "server";
