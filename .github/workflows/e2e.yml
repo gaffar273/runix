@@ -104,6 +104,14 @@ jobs:
           export RUNIX_SETUP_KEY=$(docker compose exec -T api setup-key)
           bash .github/e2e/run.sh app http://localhost localhost
 
+      - name: Deploy a multi-service app and switch releases under traffic
+        if: env.RUNIX_VERSION == 'source'
+        run: |
+          export RUNIX_TEST_API=http://127.0.0.1/api
+          export RUNIX_API_KEY=$(cat e2e-state/token)
+          export RUNIX_TEST_ARCH=$(node -p process.arch)
+          node .github/e2e/compose.mjs
+
       - name: S3 storage (SeaweedFS, which checks SigV4 signatures) on the apps network
         run: |
           mkdir -p "$RUNNER_TEMP/s3"

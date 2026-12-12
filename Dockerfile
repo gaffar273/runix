@@ -13,7 +13,8 @@ RUN npm ci --no-audit --no-fund --loglevel=error \
 FROM node:24-alpine AS runix
 # The worker builds and runs apps with the host's Docker (its socket is mounted): it needs the
 # Docker CLI with BuildKit, and Git to clone repositories.
-RUN apk add --no-cache docker-cli docker-cli-buildx git openssl tini
+RUN apk add --no-cache docker-cli docker-cli-buildx docker-cli-compose git openssl tini \
+ && docker compose version
 # Railpack plans builds for repositories without a Dockerfile or package.json (Python, Go, PHP,
 # Ruby, Java, ...); Docker's own BuildKit runs the plan through Railpack's frontend image.
 ARG RAILPACK_VERSION=0.46.1

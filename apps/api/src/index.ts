@@ -1,3 +1,5 @@
+import { randomBytes } from "node:crypto";
+import { removeCompose, templates } from "@runix/shared/compose";
 import { registerServers } from "./servers.js";
 import { registerMetrics } from "./metrics.js";
 import { registerRuntimeLogs } from "./runtime-logs.js";
@@ -16,6 +18,7 @@ import { registerUploads, UPLOADS_ROOT } from "./uploads.js";
 import { activateDeployment, db, DeploymentError, GithubError, loadInstanceId, migrate, syncProxy, withServer } from "@runix/db";
 import { createRedisClient, enqueueDeployment } from "@runix/queue";
 
+const serviceSchema = { type: "string", pattern: "^([a-zA-Z0-9][a-zA-Z0-9_.-]{0,62})?$" };
 const resourceSchema = {
   memoryLimitMb: { type: "integer", minimum: 64, maximum: 4096 },
   cpuLimit: { type: "number", minimum: 0.1, maximum: 4 },
@@ -70,10 +73,12 @@ app.post<{ Params: { id: string }; Body: { deploymentId: string } }>("/projects/
   return { active_deployment_id: req.body.deploymentId };
 });
 
+app.get("/compose-templates", async () => templates);
+
 app.get("/projects", async (req) => {
   const params: unknown[] = [];
   const result = await db.query(
-    `SELECT p.id, p.name, p.slug, p.branch, p.repo_url, p.deployment_mode, p.active_deployment_id,
+    `SELECT p.id, p.name, p.slug, p.branch, p.repo_url, p.deployment_mode, p.compose_template, p.active_deployment_id,
             p.server_id, s.name AS server_name, s.domain, s.https, s.http_port, d.status AS active_status
      FROM projects p LEFT JOIN servers s ON s.id=p.server_id LEFT JOIN deployments d ON d.id = p.active_deployment_id
      WHERE ${ownedBy(req.caller, "p", params)} ORDER BY p.created_at DESC`, params
@@ -94,7 +99,7 @@ app.get("/deployments", async (req) => {
 
 app.get<{ Params: { id: string } }>("/projects/:id/config", { schema: { params: uuidParams } }, async (req, reply) => {
   const result = await db.query(
-    `SELECT env_vars, container_port, health_check_path, idle_timeout_sec, memory_limit_mb, cpu_limit, pids_limit,
+    `SELECT env_vars, compose_service, compose_auto_port, container_port, health_check_path, idle_timeout_sec, memory_limit_mb, cpu_limit, pids_limit,
             install_command, build_command, start_command, build_info
      FROM projects WHERE id = $1`, [req.params.id]);
   reply.header("Cache-Control", "no-store");
@@ -131,10 +136,19 @@ app.post("/projects", { schema: { body: {
     ...resourceSchema,
     idleTimeoutSec: idleTimeoutSchema,
     serverId: { type: "string", format: "uuid" },
-    deploymentMode: { enum: ["static", "server", "serverless"] }
+    deploymentMode: { enum: ["static", "server", "serverless", "compose"] },
+    composeTemplate: { enum: templates.map(t => t.id) },
+    composeService: serviceSchema,
+    containerPort: { type: "integer", minimum: 1, maximum: 65535 }
   }
 } } }, async (req, res) => {
-  const { name, slug, serverId, repoUrl, branch, deploymentMode, idleTimeoutSec, memoryLimitMb, cpuLimit, pidsLimit } = req.body as any;
+  const { name, slug, serverId, repoUrl, branch, deploymentMode, idleTimeoutSec, composeTemplate, composeService, containerPort } = req.body as any;
+  const template = templates.find(t => t.id === composeTemplate);
+  const compose = deploymentMode === "compose";
+  if (!compose && (composeTemplate || composeService)) return res.code(400).send({ error: "Choose Docker Compose mode" });
+  if (template && (repoUrl || composeService || containerPort)) return res.code(400).send({ error: "Templates define their own source, service and port" });
+  const { memoryLimitMb = template?.memory ?? (compose ? 512 : 256), cpuLimit = template?.cpu ?? 0.5,
+    pidsLimit = template?.pids ?? 128 } = req.body as any;
   if (serverId) {
     if (!req.caller.admin) return res.code(403).send({ error: "Only admins can assign remote servers" });
     if (deploymentMode === "serverless") return res.code(400).send({ error: "Serverless mode requires the local proxy" });
@@ -151,20 +165,23 @@ app.post("/projects", { schema: { body: {
   }
 
   const result = await db.query(
-    `INSERT INTO projects (name, slug, repo_url, branch, deployment_mode, idle_timeout_sec, memory_limit_mb, cpu_limit, pids_limit, user_id, server_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+    `INSERT INTO projects (name, slug, repo_url, branch, deployment_mode, idle_timeout_sec, memory_limit_mb, cpu_limit, pids_limit, user_id, server_id,
+       compose_service, compose_template, compose_secret, container_port, compose_auto_port)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
      ON CONFLICT (slug) DO NOTHING RETURNING *`,
-    [name, slug, (repoUrl ?? "").trim(), branch ?? "main", deploymentMode ?? "server", idleTimeoutSec ?? 300, memoryLimitMb ?? 256, cpuLimit ?? 0.50, pidsLimit ?? 128,
-      req.caller.id, serverId]
+    [name, slug, (repoUrl ?? "").trim(), branch ?? "main", deploymentMode ?? "server", idleTimeoutSec ?? 300, memoryLimitMb, cpuLimit, pidsLimit,
+      req.caller.id, serverId, template?.service ?? (composeService || null), template?.id, template && randomBytes(48).toString("hex"),
+      template?.port ?? containerPort ?? 3000, compose && !template && !containerPort]
   );
 
   if (!result.rows[0]) return res.code(409).send({ error: "Slug already in use" });
-  return res.status(201).send(result.rows[0]);
+  const { compose_secret, compose_pending_id, ...created } = result.rows[0];
+  return res.status(201).send(created);
 });
 
 app.patch<{
   Params: { id: string };
-  Body: { memoryLimitMb?: number; cpuLimit?: number; pidsLimit?: number; idleTimeoutSec?: number; containerPort?: number;
+  Body: { memoryLimitMb?: number; cpuLimit?: number; pidsLimit?: number; idleTimeoutSec?: number; containerPort?: number | null; composeService?: string;
     envVars?: Record<string, string>; healthCheckPath?: string | null;
     installCommand?: string; buildCommand?: string; startCommand?: string };
 }>("/projects/:id/config", {
@@ -174,6 +191,7 @@ app.patch<{
       properties: {
         ...resourceSchema,
         idleTimeoutSec: idleTimeoutSchema,
+        composeService: serviceSchema,
         containerPort: { type: "integer", minimum: 1, maximum: 65535, nullable: true },
         // Empty string clears the health check (readiness then means "accepts TCP").
         healthCheckPath: { type: "string", pattern: "^(/\\S*)?$", maxLength: 512, nullable: true },
@@ -192,10 +210,15 @@ app.patch<{
   },
 }, async (req, reply) => {
   const { id } = req.params;
-  const { containerPort, envVars, idleTimeoutSec, memoryLimitMb, cpuLimit, pidsLimit, healthCheckPath,
+  const { containerPort, composeService, envVars, idleTimeoutSec, memoryLimitMb, cpuLimit, pidsLimit, healthCheckPath,
     installCommand, buildCommand, startCommand } = req.body;
   const limitError = checkUserLimits(req.caller, { memoryLimitMb, cpuLimit });
   if (limitError) return reply.code(403).send({ error: limitError });
+  if (composeService !== undefined || containerPort !== undefined) {
+    const { rows: [project] } = await db.query("SELECT deployment_mode, compose_template FROM projects WHERE id=$1", [id]);
+    if (project?.compose_template) return reply.code(400).send({ error: "Templates define their own service and port" });
+    if (composeService !== undefined && project?.deployment_mode !== "compose") return reply.code(400).send({ error: "Choose Docker Compose mode" });
+  }
   if (envVars) {
     const linked = await linkedVariable(id, Object.keys(envVars));
     if (linked) return reply.code(409).send({ error: linked });
@@ -205,6 +228,8 @@ app.patch<{
     `UPDATE projects
      SET
        container_port = COALESCE($1, container_port),
+       compose_service = CASE WHEN $12::text IS NULL THEN compose_service ELSE NULLIF($12, '') END,
+       compose_auto_port = CASE WHEN deployment_mode = 'compose' AND $13 THEN $1 IS NULL ELSE compose_auto_port END,
        env_vars = COALESCE($2::jsonb, env_vars),
        idle_timeout_sec = COALESCE($4, idle_timeout_sec),
        memory_limit_mb = COALESCE($5, memory_limit_mb), cpu_limit = COALESCE($6, cpu_limit),
@@ -214,10 +239,10 @@ app.patch<{
        build_command = CASE WHEN $10::text IS NULL THEN build_command ELSE NULLIF(btrim($10), '') END,
        start_command = CASE WHEN $11::text IS NULL THEN start_command ELSE NULLIF(btrim($11), '') END
      WHERE id = $3
-     RETURNING id, slug, container_port, health_check_path, env_vars, idle_timeout_sec, memory_limit_mb, cpu_limit, pids_limit,
+     RETURNING id, slug, compose_service, compose_auto_port, container_port, health_check_path, env_vars, idle_timeout_sec, memory_limit_mb, cpu_limit, pids_limit,
                install_command, build_command, start_command`,
     [containerPort ?? null, envVars ? JSON.stringify(envVars) : null, id, idleTimeoutSec ?? null, memoryLimitMb, cpuLimit, pidsLimit,
-      healthCheckPath ?? null, installCommand ?? null, buildCommand ?? null, startCommand ?? null]
+      healthCheckPath ?? null, installCommand ?? null, buildCommand ?? null, startCommand ?? null, composeService, containerPort !== undefined]
   );
 
   if (!res.rows[0]) {
@@ -270,10 +295,15 @@ app.delete<{ Params: { id: string } }>("/projects/:id", { schema: { params: uuid
     let removed;
     try {
       await client.query("BEGIN");
-      const { rows: [project] } = await client.query("SELECT slug FROM projects WHERE id = $1 FOR UPDATE", [req.params.id]);
+      const { rows: [project] } = await client.query("SELECT slug, deployment_mode FROM projects WHERE id = $1 FOR UPDATE", [req.params.id]);
       if (!project) {
         await client.query("ROLLBACK");
         return reply.code(404).send({ error: "Project not found" });
+      }
+      if (project.deployment_mode === "compose") {
+        const { rows: [lock] } = await client.query("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS held", [req.params.id]);
+        if (!lock.held) throw new DeploymentError(409, "Wait for the Compose deployment to finish or cancel it before deleting.");
+        await removeCompose(req.params.id);
       }
       const artifacts = await client.query(
         "SELECT container_name, image_tag FROM deployments WHERE project_id = $1", [req.params.id]);
@@ -294,7 +324,7 @@ app.delete<{ Params: { id: string } }>("/projects/:id", { schema: { params: uuid
       client.release();
     }
 
-    await redis.del([`runix:route:${removed.slug}`, `runix:last_active:${removed.slug}`,
+    await redis.del([`runix:route:${removed.slug}`, `runix:switch:${removed.slug}`, `runix:last_active:${removed.slug}`,
       `runix:metrics:req:${removed.slug}`, `runix:metrics:err:${removed.slug}`, `runix:metrics:latency:${removed.slug}`, ...removed.domainKeys]).catch(() => {});
     for (const { container_name, image_tag } of removed.artifacts) {
       if (container_name) await removeContainer(container_name).catch(() => {});
@@ -329,6 +359,7 @@ app.get<{ Params: { id: string } }>("/deployments/:id/logs", { schema: { params:
   const { id } = req.params;
   const res = await db.query(
     `SELECT d.id, d.status, d.build_logs, d.error_message,
+            CASE WHEN p.deployment_mode = 'compose' THEN d.runtime_config END AS stack,
             (d.container_name IS NOT NULL AND d.id = p.active_deployment_id) AS has_container
      FROM deployments d JOIN projects p ON p.id = d.project_id
      WHERE d.id = $1`,

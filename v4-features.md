@@ -14,7 +14,7 @@ Status: ⬜ not started · 🟨 in progress · ✅ done
 | 4 | Auto-detect other languages (Python, Go, PHP, ...) | ✅ |
 | 5 | One-click databases and backups | ✅ |
 | 6 | Several servers from one dashboard (SSH) | ✅ |
-| 7 | Docker Compose apps and one-click apps | ⬜ |
+| 7 | Docker Compose apps and one-click apps | ✅ |
 | 8 | Preview deployments for pull requests | ⬜ |
 | 9 | Teams and roles | ⬜ |
 
@@ -248,10 +248,28 @@ Deploy Python, Go, PHP, Ruby, Java, ... repositories with no Dockerfile.
       Verified HTTPS with Caddy's local CA and a www redirect. Public ACME issuance on a remote
       host was not tested. Repeatable LAN check in `.github/e2e/servers.mjs`.
 
-## 7. Docker Compose apps and one-click apps
+## 7. Docker Compose apps and one-click apps ✅
 
-- [ ] Deploy a repository's `docker-compose.yml` as one project with several containers
-- [ ] Templates for common apps (WordPress, n8n, Plausible, Uptime Kuma, ...)
+- [x] Deploy a Git repository or CLI upload as one Docker Compose project (migration 021).
+      Choose a public service and port or let Runix detect them. Other services stay on the
+      project's private network. Runtime Logs has a service picker.
+- [x] One-click WordPress with MariaDB, n8n, Plausible Analytics with PostgreSQL and ClickHouse,
+      and Uptime Kuma. Each project keeps its own credentials and named volumes across deployments.
+- [x] Stateful redeploys stop the old stack before starting the next one. The local proxy holds
+      requests during the switch. On SSH servers Caddy retries the stable network alias. Failed
+      starts and interrupted workers restore the previous containers. Deleting a project removes its volumes.
+      Supported Compose options and limitations are in `infra/hosting.md`.
+- [x] Tested on Docker Desktop (Linux amd64, 2026-12-12) with native Windows services and the
+      packaged Runix image. All four setup pages returned HTTP 200 through the proxy. Checked
+      local Git, CLI upload, dashboard WordPress deployment and private Redis logs, persistence,
+      startup failure, worker interruption and cleanup. Repeatable checks in `.github/e2e/compose.mjs`
+      and `apps/worker/test/compose.test.ts`.
+- [x] Tested a two-service stack during a successful stateful redeploy and a crashing release
+      on 2026-12-12. A separate WSL2 Docker engine over SSH with Caddy on HTTP served 145 checks
+      without errors. Emulated ARM64 Runix API, proxy, worker and both app services on Docker Desktop
+      served 233 checks without errors. The slowest requests took 8.5 s and 48.6 s respectively.
+      The source-image CI job includes this test on amd64 and ARM64 runners. Physical ARM64 hardware
+      and public SSH hosts were not used for these local tests.
 
 ## 8. Preview deployments for pull requests
 

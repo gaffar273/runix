@@ -1,5 +1,5 @@
 import { syncProxy } from "./remote-proxy.js";
-import { remoteEngine } from "@runix/shared/engine";
+import { docker, remoteEngine } from "@runix/shared/engine";
 import { randomUUID } from "node:crypto";
 import type { createRedisClient } from "@runix/queue";
 import { mappedPort, removeContainer, retireContainer, runContainer, waitForReady } from "@runix/shared/container";
@@ -9,7 +9,9 @@ import { projectEnv } from "./databases.js";
 type RuntimeConfig = { port: number; env: Record<string, string> };
 type Artifact =
   | { staticDir: string }
-  | { imageTag: string; containerName: string; port: number; config: RuntimeConfig };
+  | { imageTag: string; containerName: string; port: number; config: RuntimeConfig }
+  | { compose: true; containerName: string; port: number; imageTag?: never;
+      config: { stableAlias: boolean; services: string[]; public: string; healthCheckPath: string | null } };
 
 export class DeploymentError extends Error {
   constructor(readonly statusCode: number, message: string) { super(message); }
@@ -30,10 +32,13 @@ export async function activateDeployment(redis: ReturnType<typeof createRedisCli
   try {
     await client.query("BEGIN");
     const { rows: [project] } = await client.query(
-      "SELECT slug, server_id, active_deployment_id, deployment_mode, env_vars, container_port, health_check_path, memory_limit_mb, cpu_limit, pids_limit FROM projects WHERE id = $1 FOR UPDATE",
+      "SELECT slug, server_id, active_deployment_id, compose_pending_id, deployment_mode, env_vars, container_port, health_check_path, memory_limit_mb, cpu_limit, pids_limit FROM projects WHERE id = $1 FOR UPDATE",
       [projectId]);
     if (!project) throw new DeploymentError(404, "Project not found");
     if (project.server_id !== (remoteEngine.getStore()?.id ?? null)) throw new Error("Deployment server changed");
+    if (project.deployment_mode === "compose" && (!artifact || !("compose" in artifact) || project.compose_pending_id !== deploymentId)) {
+      throw new DeploymentError(409, "Compose projects require a new stack deployment");
+    }
     const { rows: [target] } = await client.query(
       // Locks the row, so a concurrent cancel waits for this activation to finish.
       "SELECT status, static_dir, image_tag FROM deployments WHERE id = $1 AND project_id = $2 FOR UPDATE",
@@ -68,7 +73,8 @@ export async function activateDeployment(redis: ReturnType<typeof createRedisCli
 
     if (project.active_deployment_id && project.active_deployment_id !== deploymentId) {
       const { rows: [old] } = await client.query("SELECT container_name FROM deployments WHERE id = $1", [project.active_deployment_id]);
-      previous = old?.container_name;
+      // The Compose worker retires the entire stack after commit.
+      if (project.deployment_mode !== "compose") previous = old?.container_name;
       await client.query("UPDATE deployments SET container_name = NULL, port = NULL WHERE id = $1", [project.active_deployment_id]);
     }
     const container = "containerName" in artifact ? artifact : null;
@@ -78,9 +84,13 @@ export async function activateDeployment(redis: ReturnType<typeof createRedisCli
          image_tag = $5, runtime_config = $6, finished_at = COALESCE(finished_at, NOW()), updated_at = NOW()
        WHERE id = $1`,
       [deploymentId, staticDir, container?.containerName, container?.port, container?.imageTag,
-        project.deployment_mode === "serverless" ? container?.config : null]);
-    await client.query("UPDATE projects SET active_deployment_id = $2 WHERE id = $1", [projectId, deploymentId]);
+        ["serverless", "compose"].includes(project.deployment_mode) ? container?.config : null]);
+    await client.query(`UPDATE projects SET active_deployment_id = $2,
+      compose_pending_id = CASE WHEN deployment_mode = 'compose' THEN active_deployment_id END WHERE id = $1`, [projectId, deploymentId]);
     if (project.server_id) {
+      if ("compose" in artifact && artifact.config.stableAlias) {
+        await docker(["network", "connect", "--alias", "runix-live-" + projectId + ".invalid", "runix-apps", artifact.containerName]);
+      }
       await syncProxy(client);
     } else {
       const key = `runix:route:${project.slug}`;
@@ -96,7 +106,7 @@ export async function activateDeployment(redis: ReturnType<typeof createRedisCli
         { keys: [published.key], arguments: [published.value] }).catch(() => {});
     }
     await client.query("ROLLBACK");
-    if (candidate) await cleanup(candidate);
+    if (candidate && !(artifact && "compose" in artifact)) await cleanup(candidate);
     throw error;
   } finally {
     client.release();
