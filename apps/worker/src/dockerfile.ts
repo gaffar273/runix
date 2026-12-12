@@ -7,6 +7,8 @@ const DEFAULT_NODE_MAJOR = 24;
 const exists = (file: string) => access(file).then(() => true, () => false);
 
 type PackageJson = {
+  dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
   main?: string;
   scripts?: Record<string, string>;
   engines?: { node?: string };
@@ -110,8 +112,18 @@ export async function generateDockerfile(dir: string, options: {
   const present: string[] = [];
   for (const file of manifests) if (file && await exists(path.join(dir, file))) present.push(file);
 
+  // Only replace the standard Next commands. Custom servers and workspaces may need
+  // files outside Next's trace, or run from a different working directory.
+  const standard = !workspace && !commands.install && !commands.build && !commands.start;
+  const standalone = options.mode === "server" && standard && manager.name !== "bun" &&
+    pkg.dependencies?.next && pkg.scripts?.build === "next build" && pkg.scripts.start === "next start" &&
+    !pkg.scripts.prestart && !pkg.scripts.poststart;
+  // Some packages (e.g. tsx) are listed as dev dependencies but used by npm start.
+  const runtimeScripts = ["prestart", "start", "poststart"].map(key => pkg.scripts?.[key] ?? "").join(" ");
+  const usesDevTool = Object.keys(pkg.devDependencies ?? {}).some(name => runtimeScripts.includes(name.split("/").at(-1)!));
+  const prune = standard && manager.name === "npm" && !usesDevTool;
   const lines = [
-    `FROM ${base}`,
+    `FROM ${base} AS build`,
     manager.name === "pnpm" || manager.name === "yarn"
       ? "RUN npm install -g corepack@latest --no-audit --no-fund && corepack enable" : "",
     "WORKDIR /app",
@@ -122,17 +134,43 @@ export async function generateDockerfile(dir: string, options: {
     workspace || commands.install ? `COPY --chown=${user}:${user} . .` : `COPY --chown=${user}:${user} ${present.join(" ")} ./`,
     commands.install ? `RUN ${commands.install}` : installCommand(manager),
     workspace || commands.install ? "" : `COPY --chown=${user}:${user} . .`,
-    commands.build ? `RUN ${commands.build}` : pkg.scripts?.build ? `RUN ${runScript(manager, "build")}` : "",
+    commands.build ? `RUN ${commands.build}` : pkg.scripts?.build
+      ? `RUN ${standalone ? "NEXT_PRIVATE_STANDALONE=1 " : ""}${runScript(manager, "build")}` : "",
   ];
   let start: string | null = null;
   if (options.mode === "server") {
     // With a start command set, nothing detectable is not an error.
     const detected = await startCommand(dir, pkg, manager).catch(error => { if (!commands.start) throw error; return null; });
     start = detected && (JSON.parse(detected) as string[]).join(" ");
+    if (standalone || prune) {
+      // Copy into a fresh stage so deleted dependencies don't remain in lower layers.
+      // Next's default can be overridden by next.config. Fall back to the original start script.
+      const production = prune ? "npm prune --omit=dev --ignore-scripts --no-audit --no-fund" : "true";
+      if (standalone) {
+        lines.push(
+          "RUN if [ -f .next/standalone/server.js ]; then " +
+          "mkdir -p .next/standalone/.next && cp -R .next/static .next/standalone/.next/ && " +
+          "if [ -d public ]; then cp -R public .next/standalone/; fi && " +
+          "mv .next/standalone /tmp/runtime && touch /tmp/runtime/.runix-standalone; " +
+          "else " + production + " && cp -a /app /tmp/runtime; fi",
+        );
+        start = "node server.js (Next.js standalone) or next start";
+      } else lines.push("RUN " + production);
+      if (standalone) {
+        // Keep Alpine, its libraries and the exact Node binary used to build native modules.
+        // Flatten the clean base so the compiler headers and package managers cost no layers.
+        lines.push(`FROM ${base} AS runtime`,
+          "RUN rm -rf /usr/local/include/node /usr/local/lib/node_modules /opt/yarn-* /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/yarn* /usr/local/bin/corepack",
+          "FROM scratch", "COPY --from=runtime / /", "ENV PATH=/usr/local/bin:/usr/bin:/bin");
+      } else lines.push(`FROM ${base}`);
+      lines.push("WORKDIR /app",
+        `COPY --from=build --chown=node:node ${standalone ? "/tmp/runtime" : "/app"} ./`, "USER node");
+    }
     lines.push(
       "ENV NODE_ENV=production",
       `EXPOSE ${options.containerPort ?? 3000}`,
-      `CMD ${commands.start ? JSON.stringify(["/bin/sh", "-c", commands.start]) : detected}`,
+      standalone ? 'CMD ["sh", "-c", "if [ -f .runix-standalone ]; then HOSTNAME=0.0.0.0 exec node server.js; else exec node node_modules/next/dist/bin/next start; fi"]'
+        : `CMD ${commands.start ? JSON.stringify(["/bin/sh", "-c", commands.start]) : detected}`,
     );
   }
   const fileName = options.fileName ?? "Dockerfile";

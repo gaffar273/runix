@@ -1,0 +1,101 @@
+.overviewPanels {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(310px, 1fr);
+  gap: 16px;
+  margin-block-end: 32px;
+}
+.overviewPanel {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+  padding: 18px clamp(16px, 2cqi, 24px);
+  background: var(--color-surface);
+  border: 1px solid var(--color-hairline);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  font-variant-numeric: tabular-nums;
+}
+.overviewPanel h2, .activityHeader, .statusContent, .activityTotal { display: flex; align-items: center; }
+.overviewPanel h2 { margin: 0; gap: 9px; min-block-size: 30px; font-size: 15px; font-weight: 560; letter-spacing: -.015em; }
+.overviewPanel h2 svg { color: var(--color-fg-dim); inline-size: 18px; block-size: 18px; }
+.statusContent { flex: 1; gap: clamp(10px, 2.5cqi, 40px); justify-content: space-evenly; padding-block: 12px 4px; }
+.statusDial {
+  position: relative;
+  display: grid;
+  place-content: center;
+  text-align: center;
+  inline-size: min(45%, 142px);
+  aspect-ratio: 1;
+  color: var(--color-fg-dim);
+  font-size: 12px;
+}
+.statusDial svg { position: absolute; inset: 0; inline-size: 100%; }
+.statusDial strong, .activityTotal strong { color: var(--color-fg); font-weight: 580; letter-spacing: -.045em; font-size: 30px; line-height: 1.2; }
+.statusContent .live { color: var(--chart-live); }
+.statusContent .sleeping { color: var(--sleeping); }
+.statusContent .inactive { color: var(--color-fg-faint); }
+.statusLegend { flex: 1; max-inline-size: 240px; }
+.statusLegend button {
+  justify-content: start; gap: 10px; padding-inline: 9px; inline-size: 100%; min-block-size: 37px;
+  background: transparent; color: var(--color-fg-dim); font-weight: 450;
+}
+.statusLegend button:hover, .statusLegend button[aria-pressed=true] { background: var(--color-raised); color: var(--color-fg); }
+.statusLegend button[aria-pressed=true] { border-color: var(--edge); }
+.statusLegend i { inline-size: 8px; block-size: 8px; border-radius: 50%; background: currentColor; }
+.statusLegend strong { margin-inline-start: auto; font-weight: 580; color: var(--color-fg); font-size: 14px; }
+.activityPanel { min-block-size: 222px; container: activity / inline-size; }
+.activityHeader { justify-content: space-between; gap: 8px; }
+.activityHeader label { position: relative; }
+.activityHeader select {
+  border-radius: 7px; appearance: none; font-size: 12px; padding: 4px 9px; padding-inline-end: 27px;
+  color: var(--color-fg-dim); background: var(--color-surface); border-color: var(--color-hairline);
+}
+.activityHeader label svg { position: absolute; inset-inline-end: 8px; inset-block-start: 7px; pointer-events: none; inline-size: 14px; }
+.activityTotal { gap: 7px; align-items: baseline; flex-wrap: wrap; font-size: 13px; color: var(--color-fg-dim); margin-block-start: 4px; }
+.activityTotal small { margin-inline-start: auto; font-size: 11px; }
+.activityPanel .empty { margin: auto; }
+.activityPlot {
+  position: relative; direction: ltr; block-size: 84px; margin-block: 16px 26px; margin-inline: 24px 16px;
+  color: var(--accent); font-size: 11px;
+}
+.activityPlot svg, .activityPlot input { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; overflow: visible; }
+.activityPlot input { margin: 0; padding: 0; opacity: 0; cursor: crosshair; }
+.activityPlot:has(:focus-visible) { outline: 2px solid var(--color-brand-light); outline-offset: 5px; }
+.plotRule, .plotDate { position: absolute; color: var(--color-fg-faint); white-space: nowrap; }
+.plotRule { inset-inline: -24px 0; transform: translateY(50%); display: flex; align-items: center; }
+.plotRule::after { content: ""; position: absolute; inset-inline: 24px 0; border-block-start: 1px dashed var(--color-hairline); }
+.plotDate { inset-block-start: calc(100% + 10px); transform: translateX(-50%); }
+.plotPoint {
+  position: absolute; inline-size: 9px; block-size: 9px; transform: translate(-50%, -50%); background: currentColor;
+  border-radius: 50%; border: 1.5px solid var(--color-surface); box-shadow: 0 0 0 4px var(--tinted);
+}
+.plotTooltip {
+  position: absolute; inset-block-start: -31px; transform: translateX(-50%); font-size: 12px;
+  border-radius: 6px; background: var(--color-fg); color: var(--color-app); padding: 4px 8px; white-space: nowrap;
+}
+@container activity (width < 375px) {
+  .plotDate.intermediate { display: none; }
+  .activityTotal small { margin-inline-start: 0; }
+}
+@container activity (width < 300px) {
+  .activityHeader h2 svg { display: none; }
+  .activityHeader h2 { font-size: 14px; }
+}
+@container content (width < 675px) {
+  .overviewPanels { grid-template-columns: minmax(0, 1fr); gap: 12px; margin-block-end: 22px; }
+  .overviewPanel { padding-block: 13px; }
+  .statusPanel { flex-direction: row; align-items: center; gap: 10px; }
+  .statusContent { padding: 0; }
+  .statusDial { inline-size: 88px; font-size: 11px; }
+  .statusDial strong { font-size: 22px; }
+  .statusLegend { display: flex; max-inline-size: none; }
+  .statusLegend button { flex-direction: column; gap: 3px; padding: 5px 2px; font-size: 12px; }
+  .statusLegend strong { margin: 0; font-size: 16px; }
+}
+@container content (width < 580px) {
+  .statusPanel h2 { display: none; }
+  .statusContent { gap: 8px; }
+  .statusDial { inline-size: 75px; }
+  .statusLegend button { font-size: 11px; }
+  .activityPanel { min-block-size: 205px; }
+}

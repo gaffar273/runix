@@ -27,9 +27,9 @@ export async function logout() {
   if (key) await fetch("/api/auth/logout", { method: "POST", headers: { Authorization: "Bearer " + key } }).catch(() => {});
 }
 
-export async function api(path, method = "GET", body, key = readKey()) {
+export async function api(path, method = "GET", body, key = readKey(), signal) {
   const response = await fetch("/api" + path, {
-    method,
+    method, signal,
     headers: { ...(key && { Authorization: "Bearer " + key }), ...(body && { "Content-Type": "application/json" }) },
     body: body ? JSON.stringify(body) : undefined,
     cache: "no-store"
@@ -62,6 +62,7 @@ function AuthForm({ mode, config, onMode }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const setup = mode === "setup";
+  const needsKey = setup && !config.localSetup;
   async function submit(event) {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(event.currentTarget));
@@ -77,8 +78,9 @@ function AuthForm({ mode, config, onMode }) {
       if (mode !== "login" && data.password !== data.confirm) throw new Error("The passwords do not match");
       const { token } = await api(mode === "login" ? "/auth/login" : "/auth/signup", "POST", {
         email: data.email, password: data.password, client: "dashboard",
-        ...(mode !== "login" && { name: data.name }), ...(setup && { setupKey: data.setupKey.trim() }),
+        ...(mode !== "login" && { name: data.name }), ...(needsKey && { setupKey: data.setupKey.trim() }),
       }, null);
+      if (setup) location.hash = "welcome";
       setKey(token);
     } catch (err) { setError(err.message); }
     finally { setBusy(false); }
@@ -89,7 +91,10 @@ function AuthForm({ mode, config, onMode }) {
     <div className="wordmark"><Mark />Runix</div>
     <StackArt />
     <h1>{titles[mode]}</h1>
-    {setup && <p className="empty">Create the first administrator account. Use the setup key printed during installation. For Docker Compose, run <code>docker compose logs init</code> in the Runix folder.</p>}
+    {setup && !needsKey && <p className="empty">Create your first administrator account on this computer. Other devices need the setup key.</p>}
+    {needsKey && <p className="empty">Create the first administrator account with the setup key printed by the installer.
+      For Docker Compose, run <code>.\install.ps1</code> or <code>sh install.sh</code> again in the Runix folder to see it.
+      Keep this key private. It grants full access to the server.</p>}
     <form className="card editor" onSubmit={submit} key={mode}>
       {mode === "key" ? <label>API key<input autoFocus required type="password" name="token" autoComplete="current-password" /></label> : <>
         {mode !== "login" && <label>Name<input name="name" autoComplete="name" maxLength={120} placeholder="Ada Lovelace" /></label>}
@@ -97,7 +102,7 @@ function AuthForm({ mode, config, onMode }) {
         <label>Password<input required type="password" name="password" minLength={8} maxLength={200}
           autoComplete={mode === "login" ? "current-password" : "new-password"} /></label>
         {mode !== "login" && <label>Confirm password<input required type="password" name="confirm" minLength={8} maxLength={200} autoComplete="new-password" /></label>}
-        {setup && <label>Setup key<input required type="password" name="setupKey" autoComplete="off" /></label>}
+        {needsKey && <label>Setup key<input required type="password" name="setupKey" autoComplete="off" /></label>}
       </>}
       {error && <p role="alert">{error}</p>}
       <button disabled={busy}>{mode === "login" || mode === "key" ? "Sign in" : "Create account"}</button>
@@ -118,8 +123,13 @@ export function AuthGate({ dashboard: Dashboard }) {
   useEffect(() => {
     if (key) return;
     api("/auth/config", "GET", undefined, null).then(value => {
+      if (value.needsSetup && !value.localSetup && value.localDashboard &&
+          ["localhost", "127.0.0.1"].includes(location.hostname) && location.port !== new URL(value.localDashboard).port) {
+        location.replace(value.localDashboard);
+        return;
+      }
       setConfig(value);
-      if (value.needsSetup) setMode("setup");
+      setMode(value.needsSetup ? "setup" : "login");
     }, () => setConfig({ needsSetup: false, signupOpen: false }));
   }, [key]);
   if (key) return <Dashboard key={key} />;

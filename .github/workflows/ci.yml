@@ -55,13 +55,20 @@ jobs:
       - name: Check shell scripts and the Compose file
         run: |
           bash -n infra/install.sh
+          sh -n install.sh
           for script in infra/docker/*.sh; do sh -n "$script"; done
-          docker compose config --quiet
+          docker compose --env-file runix.env.example config --quiet
 
       - name: Migrate a fresh database (twice, to prove migrations are re-runnable)
         run: |
           npm run migrate
           npm run migrate
+
+      - name: Check project builds, source paths and variable imports
+        run: node --import tsx --test apps/worker/test/*.test.ts apps/cli/test/*.test.ts
+
+      - name: Check automatic Docker Desktop alerts
+        run: pwsh -NoProfile -File .github/e2e/desktop.ps1
 
       - name: Check pull request previews and team permissions
         timeout-minutes: 4

@@ -4,8 +4,9 @@ import { appJwt, db, getGithubApp, github, GithubError, githubRepo, installation
 import { enqueueDeployment, createRedisClient } from "@runix/queue";
 import { pullRequest } from "./previews.js";
 import { requireAdmin, type Caller } from "./auth.js";
+import { affectsProject, type PushChanges } from "@runix/shared/source";
 
-type Push = {
+type Push = PushChanges & {
   ref?: string;
   deleted?: boolean;
   after?: string;
@@ -89,9 +90,10 @@ export function registerGithub(app: FastifyInstance, redis: ReturnType<typeof cr
         return reply.code(400).send({ error: "Invalid push delivery" });
       }
 
-      const projects = await db.query("SELECT id, repo_url FROM projects WHERE branch = $1 AND preview_number IS NULL", [push.ref.slice(11)]);
+      const projects = await db.query("SELECT id, repo_url, root_directory, watch_paths FROM projects WHERE branch = $1 AND preview_number IS NULL", [push.ref.slice(11)]);
       for (const project of projects.rows) {
         if (githubRepo(project.repo_url) !== name.toLowerCase()) continue;
+        if (!affectsProject(push, project.root_directory, project.watch_paths)) continue;
         const result = await db.query(
           `INSERT INTO deployments (project_id, github_delivery, commit_sha) VALUES ($1, $2, $3)
            ON CONFLICT (project_id, github_delivery) DO UPDATE SET github_delivery = EXCLUDED.github_delivery

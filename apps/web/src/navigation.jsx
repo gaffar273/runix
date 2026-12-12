@@ -1,6 +1,6 @@
 import React, { useRef, useState } from "react";
 import { useEventListener, useMediaQuery, useOnClickOutside } from "usehooks-ts";
-import { Activity, ChevronRight, Database, LayoutDashboard, Layers3, Menu, PanelLeft, Server, X,
+import { Activity, ChevronDown, ChevronRight, Database, LayoutDashboard, Layers3, Menu, PanelLeft, Server, X,
   Check, ChevronsUpDown, Command, CornerDownLeft, LogOut, Moon, Search, Settings, Sun, Users } from "lucide-react";
 import { logout, useMe } from "./auth.jsx";
 import { manages } from "./teams.jsx";
@@ -23,14 +23,17 @@ function Popover({ label, button, children, className = "" }) {
     if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false);
   }}>
     <button className="popTrigger" aria-label={label} aria-expanded={open} onClick={() => setOpen(!open)}>{button}</button>
-    {open && <div className="popBody" onClick={() => setOpen(false)}>{children}</div>}
+    {open && <div className="popBody" onClick={() => {
+      setOpen(false);
+      ref.current?.querySelector("button")?.focus();
+    }}>{children}</div>}
   </div>;
 }
 
 export function Navigation({ pages, projects, teams, scope, openTeam, route, nextTheme, changeTheme, sections, project }) {
   const user = useMe();
   const name = user?.root ? "Server key" : user?.name || user?.email || "Account";
-  const spaces = [{ id: "all", name: "All projects" }, { id: "personal", name: "Personal" }, ...teams];
+  const spaces = [{ id: "all", name: "All workspaces" }, { id: "personal", name: "Personal" }, ...teams];
   const current = spaces.find(t => t.id === scope) ?? spaces[0];
   const mac = /Mac|iPhone|iPad/.test(navigator.platform);
   const links = [["overview", "Overview"], ["deployments", "Deployments"], ["databases", "Databases"],
@@ -58,7 +61,7 @@ export function Navigation({ pages, projects, teams, scope, openTeam, route, nex
       openSearch();
     }
   });
-  const entries = [...links, ["new", "New project"],
+  const entries = [...links, ...(manages(current.role ?? "owner") ? [["new", "New project"]] : []),
     ...(project && !project.preview_number && manages(project.role) ? sections.map(([slug, label]) =>
       ["project/" + project.id + "/settings/" + slug, project.name + " / " + label]) : []),
     ...projects.map(item => ["project/" + item.id, item.name]),
@@ -74,16 +77,13 @@ export function Navigation({ pages, projects, teams, scope, openTeam, route, nex
       <a className="wordmark" href="#overview" aria-label="Runix home"><Mark />Runix</a>
       {compact && <button className="bare" aria-label="Close navigation" onClick={() => drawer.current.close()}><X /></button>}
     </div>
-    <Popover label="Switch workspace" className="scope" button={<><Layers3 /><strong>{current.name}</strong><ChevronsUpDown /></>}>
-      {spaces.map(t => <button key={t.id} onClick={() => openTeam(t.id)}><span>{t.name}</span>{scope === t.id && <Check />}</button>)}
-      <a href="#teams"><Users /> Manage teams</a>
-    </Popover>
     <div className="sideScroll">
       <nav aria-label="Workspace">
         {links.map(([path, title]) => {
           const Icon = icons[path];
           return <React.Fragment key={path}>
             {path === "overview" && <h3>Workspace</h3>}
+            {path === "databases" && <h3>Infrastructure</h3>}
             {path === "teams" && <h3>Manage</h3>}
             <a aria-current={active === path && !child ? "page" : undefined} href={"#" + path}><Icon />{title}</a>
           </React.Fragment>;
@@ -109,13 +109,17 @@ export function Navigation({ pages, projects, teams, scope, openTeam, route, nex
     {compact ? <dialog ref={drawer} className="drawer" aria-label="Navigation"
       onClick={e => { if (e.target === drawer.current) drawer.current.close(); }}>{sidebar}</dialog> : !collapsed && sidebar}
     <header className="toolbar">
-      <button className="bare" aria-label="Toggle navigation" onClick={() => compact ? drawer.current.showModal() : collapse(!collapsed)}>
+      <button className="bare" aria-label="Toggle navigation" aria-expanded={compact ? undefined : !collapsed} onClick={() => compact ? drawer.current.showModal() : collapse(!collapsed)}>
         {compact ? <Menu /> : <PanelLeft />}</button>
       {compact && <Mark />}
-      <div className="crumbs">
-        <a href={"#" + active}>{label}</a>{child && <><ChevronRight /><span>{child}</span></>}
-      </div>
-      <button className="quickFind quiet" aria-label="Search Runix" onClick={openSearch}><Search /><span>Search…</span><kbd>{mac ? <Command /> : "Ctrl"} K</kbd></button>
+      <Popover label={"Switch workspace, " + current.name} className="scope" button={<><Layers3 /><strong>{current.name}</strong><ChevronDown /></>}>
+        {spaces.map(t => <button key={t.id} onClick={() => openTeam(t.id)}><span>{t.name}</span>{scope === t.id && <Check />}</button>)}
+        <a href="#teams"><Users /> Manage teams</a>
+      </Popover>
+      {child && <div className="crumbs">
+        <a href={"#" + active}>{label}</a><ChevronRight /><span>{child}</span>
+      </div>}
+      <button className="quickFind quiet" aria-label="Search Runix" onClick={openSearch}><Search /><span>Search Runix…</span><kbd>{mac ? <Command /> : "Ctrl"} K</kbd></button>
       <button className="bare" aria-label={"Switch to " + nextTheme + " theme"} title={"Switch to " + nextTheme + " theme"}
         onClick={changeTheme}>{nextTheme === "light" ? <Sun /> : <Moon />}</button>
     </header>

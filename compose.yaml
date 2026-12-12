@@ -1,10 +1,10 @@
 # Runix in Docker Compose: the whole platform with one command, on Linux, Windows (WSL2 or
 # Docker Desktop) and macOS, on amd64 and arm64 (Raspberry Pi 4/5, Apple Silicon).
 #
-#   docker compose up -d --build
-#   docker compose logs init        # the dashboard URL and the setup key
+#   sh install.sh             # Windows: .\install.ps1
+#   docker compose --env-file runix.env ps
 #
-# Settings go in a .env file next to this one (see infra/hosting.md, "Docker Compose"):
+# The launchers keep Compose settings in runix.env (see docs/compose.md):
 #   RUNIX_MODE         lan (default): plain HTTP on the local network
 #                      public: a public IP; Caddy gets HTTPS certificates
 #                      tunnel: no public IP; a Cloudflare Tunnel (Settings in the dashboard)
@@ -20,6 +20,8 @@ x-runix: &runix
     target: runix
   restart: unless-stopped
   environment: &runix-env
+    RUNIX_COMPOSE_PROJECT: ${COMPOSE_PROJECT_NAME}
+    RUNIX_NETWORK_DIR: /runix-network
     RUNIX_MODE: ${RUNIX_MODE:-lan}
     RUNIX_BASE_DOMAIN: ${RUNIX_BASE_DOMAIN:-localhost}
     RUNIX_HTTP_PORT: ${RUNIX_HTTP_PORT:-80}
@@ -36,6 +38,7 @@ x-runix: &runix
     - secrets:/secrets:ro
     - data:/srv/runix/data
     - builds:/srv/runix/tmp
+    - network_settings:/runix-network
   depends_on: &runix-deps
     init:
       condition: service_completed_successfully
@@ -94,6 +97,10 @@ services:
   api:
     <<: *runix
     command: ["api"]
+    environment:
+      <<: *runix-env
+      RUNIX_LOCAL_PORT: ${RUNIX_LOCAL_PORT:-4080}
+    networks: [internal, apps, local]
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:4000/health"]
       interval: 10s
@@ -111,6 +118,30 @@ services:
     <<: *runix
     command: ["proxy"]
 
+  # Only this dashboard receives the local setup capability. No connection to app or tunnel networks.
+  local:
+    image: ${RUNIX_IMAGE:-ghcr.io/gaffar273/runix}-caddy:${RUNIX_VERSION:-latest}
+    restart: unless-stopped
+    entrypoint: ["sh", "-ec"]
+    command:
+      - |
+        export LOCAL_SETUP=$$(sha256sum /secrets/runix.env | cut -d' ' -f1)
+        exec caddy run --config /etc/caddy/local.caddy --adapter caddyfile
+    ports:
+      - "127.0.0.1:${RUNIX_LOCAL_PORT:-4080}:4080"
+    volumes:
+      - secrets:/secrets:ro
+      - ./infra/docker/local.caddy:/etc/caddy/local.caddy:ro
+    networks: [local]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:4080/api/health"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+    depends_on:
+      api:
+        condition: service_healthy
+
   caddy:
     image: ${RUNIX_IMAGE:-ghcr.io/gaffar273/runix}-caddy:${RUNIX_VERSION:-latest}
     build:
@@ -120,6 +151,7 @@ services:
     environment:
       RUNIX_MODE: ${RUNIX_MODE:-lan}
       RUNIX_BASE_DOMAIN: ${RUNIX_BASE_DOMAIN:-localhost}
+      RUNIX_NETWORK_DIR: /runix-network
       RUNIX_API_UPSTREAM: api:4000
       RUNIX_PROXY_UPSTREAM: proxy:8080
       # The tunnel origin (8081) and dashboard origin (8082) are reachable on the Compose
@@ -131,6 +163,7 @@ services:
       - "${RUNIX_HTTPS_PORT:-443}:443/udp"
     volumes:
       - secrets:/secrets:ro
+      - network_settings:/runix-network:ro
       - caddy_data:/data
       - caddy_config:/config
     depends_on:
@@ -139,6 +172,11 @@ services:
       proxy:
         condition: service_started
     networks: [internal, edge]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8082/api/health"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
 
 volumes:
   secrets:
@@ -146,10 +184,12 @@ volumes:
   redis:
   data:
   builds:
+  network_settings:
   caddy_data:
   caddy_config:
 
 networks:
+  local:
   internal:
   # Fixed names: Runix starts app containers and the tunnel connector on these networks itself.
   apps:
