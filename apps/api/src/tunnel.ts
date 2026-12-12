@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { FastifyInstance } from "fastify";
 import { db } from "@runix/db";
-import { dockerEnv } from "@runix/shared/container";
+import { dockerEnv, instanceId } from "@runix/shared/container";
 import { baseDomain, runixMode } from "@runix/shared/domain";
 import { requireAdmin } from "./auth.js";
 
@@ -14,8 +14,8 @@ import { requireAdmin } from "./auth.js";
  */
 
 const docker = promisify(execFile);
-const CONTAINER = "runix-cloudflared";
-const IMAGE = process.env.RUNIX_CLOUDFLARED_IMAGE || "cloudflare/cloudflared:2026.11.2";
+const connector = () => "runix-cloudflared-" + instanceId().slice(0, 8);
+export const TUNNEL_IMAGE = process.env.RUNIX_CLOUDFLARED_IMAGE || "cloudflare/cloudflared:2026.11.2";
 /** Host install: cloudflared shares the host's network and reaches Caddy on localhost. */
 export const TUNNEL_NETWORK = process.env.RUNIX_TUNNEL_NETWORK || "host";
 export const TUNNEL_ORIGIN = process.env.RUNIX_TUNNEL_ORIGIN || "http://localhost:8081";
@@ -53,7 +53,7 @@ export async function tunnelId() {
 }
 
 async function removeConnector() {
-  await docker("docker", ["rm", "-f", CONTAINER]).catch(() => {});
+  await docker("docker", ["rm", "-f", connector()]).catch(() => {});
 }
 
 async function startConnector(token: string) {
@@ -61,10 +61,10 @@ async function startConnector(token: string) {
   // The token is a secret: Docker copies it from the CLI's environment, never from its arguments.
   const env = dockerEnv({ TUNNEL_TOKEN: token });
   try {
-    await docker("docker", ["run", "-d", "--name", CONTAINER, "--restart", "unless-stopped",
-      "--network", TUNNEL_NETWORK, "--label", "runix.system=tunnel",
+    await docker("docker", ["run", "-d", "--name", connector(), "--restart", "unless-stopped",
+      "--network", TUNNEL_NETWORK, "--label", "runix.system=tunnel", "--label", "runix.instance=" + instanceId(),
       "--log-driver=json-file", "--log-opt", "max-size=5m", "--log-opt", "max-file=2",
-      ...env.args, IMAGE, "tunnel", "--no-autoupdate", "run"], { env: env.env, timeout: 300_000 });
+      ...env.args, TUNNEL_IMAGE, "tunnel", "--no-autoupdate", "run"], { env: env.env, timeout: 300_000 });
   } catch (error) {
     const stderr = String((error as { stderr?: string }).stderr ?? "").trim().split("\n").pop();
     throw new Error(`Docker could not start the tunnel connector${stderr ? `: ${stderr}` : ""}`);
@@ -77,12 +77,12 @@ type Status = "connected" | "connecting" | "error" | "stopped";
 async function connectorStatus(): Promise<{ status: Status; detail: string }> {
   let state: string;
   try {
-    ({ stdout: state } = await docker("docker", ["container", "inspect", "-f", "{{.State.Running}} {{.RestartCount}}", CONTAINER]));
+    ({ stdout: state } = await docker("docker", ["container", "inspect", "-f", "{{.State.Running}} {{.RestartCount}}", connector()]));
   } catch {
     return { status: "stopped", detail: "The connector is not running." };
   }
   const [running, restarts] = state.trim().split(" ");
-  const { stdout, stderr } = await docker("docker", ["logs", "--tail", "60", CONTAINER], { maxBuffer: 1024 * 1024 })
+  const { stdout, stderr } = await docker("docker", ["logs", "--tail", "60", connector()], { maxBuffer: 1024 * 1024 })
     .catch(() => ({ stdout: "", stderr: "" }));
   const lines = (stdout + stderr).split("\n").map(line => line.trim()).filter(Boolean);
   const problem = [...lines].reverse().find(line => / ERR | error=|Unauthorized|failed to/i.test(line));
@@ -151,6 +151,13 @@ export function registerTunnel(app: FastifyInstance) {
 export async function ensureTunnel() {
   const token = await savedToken();
   if (!token) return;
+  // Upgrade only a pre-v5 connector with this installation's exact saved credential.
+  const legacy = await docker("docker", ["inspect", "--type", "container", "-f", "{{json .Config}}", "runix-cloudflared"])
+    .then(({ stdout }) => JSON.parse(stdout), () => null);
+  if (legacy?.Labels?.["runix.system"] === "tunnel" && !legacy.Labels["runix.instance"] &&
+      legacy.Env?.includes("TUNNEL_TOKEN=" + token)) {
+    await docker("docker", ["rm", "-f", "runix-cloudflared"]);
+  }
   const { status } = await connectorStatus();
   if (status === "stopped") await startConnector(token).catch(error => console.error(error.message));
 }

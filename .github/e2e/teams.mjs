@@ -22,6 +22,23 @@ export async function checkTeams(api, setupKey, openPreview) {
   await dev.call(members + "/" + viewer.id, "DELETE", undefined, 403);
   await outsider.call(members, "GET", undefined, 404);
   await admin.call("/admin/users", "GET", undefined, 403);
+  await admin.call("/admin/network", "GET", undefined, 403);
+  await admin.call("/admin/network", "PUT", { mode: "lan", baseDomain: "other.test" }, 403);
+  await admin.call("/admin/network", "DELETE", undefined, 403);
+  assert.equal((await outsider.call("/admin/network")).editable, false);
+  const notice = "/admin/pause-notice";
+  await api("/hosting/warnings", "GET", undefined, 401, { Authorization: "" });
+  await admin.call(notice, "PUT", undefined, 403);
+  const { pauseInMs } = await outsider.call(notice, "PUT");
+  assert(pauseInMs > 110000 && pauseInMs <= 120000);
+  const warning = await viewer.call("/hosting/warnings");
+  assert(warning.pauseInMs > 0 && warning.pauseInMs <= pauseInMs && !("power" in warning));
+  await viewer.call(notice, "DELETE", undefined, 403);
+  assert((await outsider.call(notice, "PUT")).pauseInMs < pauseInMs);
+  assert("power" in await outsider.call("/hosting/warnings"));
+  await outsider.call(notice, "DELETE");
+  assert.deepEqual(await viewer.call("/hosting/warnings"), { pauseInMs: 0 });
+  console.log("PASS: planned pause notice, admin permissions, countdown and cancellation");
   assert.equal((await viewer.call(members)).length, 4);
 
   const body = { name: "Shared", slug: "shared", teamId: team.id };
@@ -30,6 +47,9 @@ export async function checkTeams(api, setupKey, openPreview) {
   const route = "/projects/" + shared.id;
   await admin.call(route + "/config", "PATCH", { envVars: { SECRET: "team" } });
   await dev.call(route + "/config", "GET", undefined, 403);
+  await dev.call(route + "/env", "PATCH", { set: { BAD: "value" } }, 403);
+  await admin.call(route + "/share", "PUT", undefined, 403);
+  await outsider.call(route + "/share", "PUT", undefined, 404);
   await viewer.call(route + "/config", "PATCH", { previewsEnabled: true }, 403);
   await dev.call(route, "DELETE", undefined, 403);
   await owner.call(base, "DELETE", undefined, 409);

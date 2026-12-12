@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { CADDY_IMAGE } from "@runix/db";
+import { CADDY_IMAGE, db } from "@runix/db";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { docker, engineEnv, remoteEngine } from "@runix/shared/engine";
@@ -184,6 +184,18 @@ function logDetected(info: BuildInfo, commands: BuildCommands, mode: "server" | 
     (mode === "server" ? line("Start", info.start, commands.start) : ""));
 }
 
+/** Best effort, including the public service of Compose deployments. */
+export async function recordImageSize(id: string, container: string, log?: (chunk: string) => void) {
+  try {
+    const image = await docker(["inspect", "--type", "container", "-f", "{{.Image}}", container], { timeout: 5000 });
+    const { stdout } = await docker(["image", "inspect", "-f", "{{.Size}}", image.stdout.trim()], { timeout: 5000 });
+    const bytes = Number(stdout.trim());
+    if (!Number.isSafeInteger(bytes) || bytes <= 0) return;
+    log?.("Image size: " + (bytes / 1e6).toFixed(1) + " MB\n");
+    await db.query("UPDATE deployments SET image_bytes=$2 WHERE id=$1", [id, bytes]);
+  } catch { /* Reporting shouldn't block an otherwise healthy deployment. */ }
+}
+
 export async function buildAndRunContainer(
   slug: string,
   deploymentId: string,
@@ -225,6 +237,7 @@ export async function buildAndRunContainer(
   try {
     signal?.throwIfAborted();
     await runContainer(containerName, imageTag, containerPort, envVars, options.limits, { labels });
+    await recordImageSize(deploymentId, containerName, onLog);
     const port = await mappedPort(containerName, containerPort);
     const timeoutMs = (Number(process.env.RUNIX_READY_TIMEOUT_SEC) || 60) * 1000;
     onLog?.(options.healthCheckPath

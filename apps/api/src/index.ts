@@ -19,7 +19,16 @@ import { registerGithub } from "./github.js";
 import { registerUploads, UPLOADS_ROOT } from "./uploads.js";
 import { activateDeployment, db, DeploymentError, GithubError, githubRepo, loadInstanceId, migrate, syncProxy, withServer } from "@runix/db";
 import { createRedisClient, enqueueDeployment } from "@runix/queue";
+import { sourcePath } from "@runix/shared/source";
+import { registerNetwork, prepareNetwork } from "./network.js";
+import { registerHosting } from "./hosting.js";
+import { registerShares, reconcileShares, withoutShare } from "./share.js";
 
+const pathSchema = { type: "string", maxLength: 512, pattern: sourcePath.source };
+const sourceSchema = {
+  rootDirectory: { anyOf: [{ const: "" }, pathSchema] },
+  watchPaths: { type: "array", items: pathSchema, maxItems: 64, uniqueItems: true },
+};
 const serviceSchema = { type: "string", pattern: "^([a-zA-Z0-9][a-zA-Z0-9_.-]{0,62})?$" };
 const resourceSchema = {
   memoryLimitMb: { type: "integer", minimum: 64, maximum: 4096 },
@@ -43,6 +52,9 @@ registerMetrics(app, redis);
 registerUploads(app, redis, (req, projectId) => canAccessProject(req.caller, projectId, "developer"));
 registerDomains(app, redis);
 registerTunnel(app);
+registerShares(app);
+registerHosting(app, redis);
+registerNetwork(app);
 registerFunnels(app, redis);
 registerDatabases(app);
 registerServers(app);
@@ -81,7 +93,7 @@ app.get("/compose-templates", async () => templates);
 app.get("/projects", async (req) => {
   const params = [req.caller.id, req.caller.root];
   const result = await db.query(
-    `SELECT p.id, p.name, p.slug, p.team_id, t.name AS team_name, COALESCE(a.role, 'owner') AS role,
+    `SELECT p.id, p.name, p.slug, p.root_directory, p.team_id, t.name AS team_name, COALESCE(a.role, 'owner') AS role,
             ($2 OR p.user_id=$1) AS is_creator, p.branch, p.preview_parent_id, p.preview_number, p.previews_enabled, p.repo_url, p.deployment_mode, p.compose_template, p.active_deployment_id,
             p.server_id, s.name AS server_name, s.domain, s.https, s.http_port, d.status AS active_status, d.created_at AS active_since, d.commit_sha AS active_commit
      FROM projects p LEFT JOIN servers s ON s.id=p.server_id LEFT JOIN deployments d ON d.id = p.active_deployment_id
@@ -112,16 +124,38 @@ app.get("/deployments", async (req) => {
 
 app.get<{ Params: { id: string } }>("/projects/:id/config", { schema: { params: uuidParams } }, async (req, reply) => {
   const result = await db.query(
-    `SELECT previews_enabled, env_vars, compose_service, compose_auto_port, container_port, health_check_path, idle_timeout_sec, memory_limit_mb, cpu_limit, pids_limit,
+    `SELECT root_directory, watch_paths, previews_enabled, env_vars, compose_service, compose_auto_port, container_port, health_check_path, idle_timeout_sec, memory_limit_mb, cpu_limit, pids_limit,
             install_command, build_command, start_command, build_info
      FROM projects WHERE id = $1`, [req.params.id]);
   reply.header("Cache-Control", "no-store");
   return result.rows[0] ?? reply.code(404).send({ error: "Project not found" });
 });
 
+app.get<{ Params: { id: string } }>("/projects/:id/env", { schema: { params: uuidParams } }, async (req, reply) => {
+  reply.header("Cache-Control", "no-store");
+  const { rows } = await db.query("SELECT jsonb_object_keys(env_vars) AS name FROM projects WHERE id=$1 ORDER BY name", [req.params.id]);
+  return rows.map(row => row.name);
+});
+
+// CLI writes are atomic so concurrent updates to unrelated keys are preserved.
+app.patch<{ Params: { id: string }; Body: { set?: Record<string, string>; unset?: string[] } }>("/projects/:id/env", {
+  schema: { params: uuidParams, body: { type: "object", properties: {
+    set: { type: "object", propertyNames: { pattern: "^[A-Za-z_][A-Za-z0-9_]*$", maxLength: 256 },
+      additionalProperties: { type: "string" } },
+    unset: { type: "array", items: { type: "string", maxLength: 256 } },
+  } } },
+}, async (req, reply) => {
+  const { set = {}, unset = [] } = req.body;
+  const linked = await linkedVariable(req.params.id, [...Object.keys(set), ...unset]);
+  if (linked) return reply.code(409).send({ error: linked });
+  await db.query("UPDATE projects SET env_vars = (env_vars || $2::jsonb) - $3::text[] WHERE id=$1",
+    [req.params.id, JSON.stringify(set), unset]);
+  return reply.code(204).send();
+});
+
 app.get<{ Params: { id: string } }>("/projects/:id/deployments", async (req) => {
   const result = await db.query(
-    `SELECT d.id, d.status, d.commit_sha, d.created_at, d.started_at, d.finished_at, d.error_message,
+    `SELECT d.id, d.status, d.image_bytes, d.commit_sha, d.created_at, d.started_at, d.finished_at, d.error_message,
             d.id = p.active_deployment_id AS active,
             p.preview_number IS NULL AND d.id IS DISTINCT FROM p.active_deployment_id AND d.status IN ('live', 'sleeping') AND
               CASE WHEN p.deployment_mode = 'static' AND p.server_id IS NULL THEN d.static_dir IS NOT NULL ELSE d.image_tag IS NOT NULL END AS can_rollback
@@ -147,7 +181,7 @@ app.post("/projects", { schema: { body: {
     // Empty for a project deployed by uploading a folder (runix deploy).
     repoUrl: { type: "string", pattern: "^(?:[^-\\s].*)?$" },
     branch: { type: "string", minLength: 1 },
-    ...resourceSchema,
+    ...resourceSchema, ...sourceSchema,
     idleTimeoutSec: idleTimeoutSchema,
     serverId: { type: "string", format: "uuid" },
     teamId: { type: "string", format: "uuid" },
@@ -157,12 +191,12 @@ app.post("/projects", { schema: { body: {
     containerPort: { type: "integer", minimum: 1, maximum: 65535 }
   }
 } } }, async (req, res) => {
-  const { name, slug, teamId, serverId, repoUrl, branch, deploymentMode, idleTimeoutSec, composeTemplate, composeService, containerPort } = req.body as any;
+  const { name, slug, rootDirectory = "", watchPaths = [], teamId, serverId, repoUrl, branch, deploymentMode, idleTimeoutSec, composeTemplate, composeService, containerPort } = req.body as any;
   if (teamId && !await teamAccess(req.caller, teamId, "admin", res)) return;
   const template = templates.find(t => t.id === composeTemplate);
   const compose = deploymentMode === "compose";
   if (!compose && (composeTemplate || composeService)) return res.code(400).send({ error: "Choose Docker Compose mode" });
-  if (template && (repoUrl || composeService || containerPort)) return res.code(400).send({ error: "Templates define their own source, service and port" });
+  if (template && (rootDirectory || watchPaths.length || repoUrl || composeService || containerPort)) return res.code(400).send({ error: "Templates define their own source, service and port" });
   const { memoryLimitMb = template?.memory ?? (compose ? 512 : 256), cpuLimit = template?.cpu ?? 0.5,
     pidsLimit = template?.pids ?? 128 } = req.body as any;
   if (serverId) {
@@ -182,12 +216,12 @@ app.post("/projects", { schema: { body: {
 
   const result = await db.query(
     `INSERT INTO projects (name, slug, repo_url, branch, deployment_mode, idle_timeout_sec, memory_limit_mb, cpu_limit, pids_limit, user_id, server_id,
-       compose_service, compose_template, compose_secret, container_port, compose_auto_port, team_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+       compose_service, compose_template, compose_secret, container_port, compose_auto_port, team_id, root_directory, watch_paths)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
      ON CONFLICT (slug) DO NOTHING RETURNING *`,
     [name, slug, (repoUrl ?? "").trim(), branch ?? "main", deploymentMode ?? "server", idleTimeoutSec ?? 300, memoryLimitMb, cpuLimit, pidsLimit,
       req.caller.id, serverId, template?.service ?? (composeService || null), template?.id, template && randomBytes(48).toString("hex"),
-      template?.port ?? containerPort ?? 3000, compose && !template && !containerPort, teamId]
+      template?.port ?? containerPort ?? 3000, compose && !template && !containerPort, teamId, rootDirectory, watchPaths]
   );
 
   if (!result.rows[0]) return res.code(409).send({ error: "Slug already in use" });
@@ -197,7 +231,7 @@ app.post("/projects", { schema: { body: {
 
 app.patch<{
   Params: { id: string };
-  Body: { previewsEnabled?: boolean; memoryLimitMb?: number; cpuLimit?: number; pidsLimit?: number; idleTimeoutSec?: number; containerPort?: number | null; composeService?: string;
+  Body: { rootDirectory?: string; watchPaths?: string[]; previewsEnabled?: boolean; memoryLimitMb?: number; cpuLimit?: number; pidsLimit?: number; idleTimeoutSec?: number; containerPort?: number | null; composeService?: string;
     envVars?: Record<string, string>; healthCheckPath?: string | null;
     installCommand?: string; buildCommand?: string; startCommand?: string };
 }>("/projects/:id/config", {
@@ -205,7 +239,7 @@ app.patch<{
     body: {
       type: "object",
       properties: {
-        ...resourceSchema,
+        ...resourceSchema, ...sourceSchema,
         previewsEnabled: { type: "boolean" },
         idleTimeoutSec: idleTimeoutSchema,
         composeService: serviceSchema,
@@ -231,9 +265,9 @@ app.patch<{
     installCommand, buildCommand, startCommand } = req.body;
   const limitError = checkUserLimits(req.caller, { memoryLimitMb, cpuLimit });
   if (limitError) return reply.code(403).send({ error: limitError });
-  if (composeService !== undefined || containerPort !== undefined) {
+  if (composeService !== undefined || containerPort !== undefined || req.body.rootDirectory !== undefined || req.body.watchPaths !== undefined) {
     const { rows: [project] } = await db.query("SELECT deployment_mode, compose_template FROM projects WHERE id=$1", [id]);
-    if (project?.compose_template) return reply.code(400).send({ error: "Templates define their own service and port" });
+    if (project?.compose_template) return reply.code(400).send({ error: "Templates define their own source, service and port" });
     if (composeService !== undefined && project?.deployment_mode !== "compose") return reply.code(400).send({ error: "Choose Docker Compose mode" });
   }
   if (req.body.previewsEnabled) {
@@ -248,6 +282,8 @@ app.patch<{
   const res = await db.query(
     `WITH changed AS (UPDATE projects
      SET
+       root_directory = COALESCE($15, root_directory),
+       watch_paths = COALESCE($16::text[], watch_paths),
        previews_enabled = COALESCE($14, previews_enabled),
        container_port = COALESCE($1, container_port),
        compose_service = CASE WHEN $12::text IS NULL THEN compose_service ELSE NULLIF($12, '') END,
@@ -261,12 +297,12 @@ app.patch<{
        build_command = CASE WHEN $10::text IS NULL THEN build_command ELSE NULLIF(btrim($10), '') END,
        start_command = CASE WHEN $11::text IS NULL THEN start_command ELSE NULLIF(btrim($11), '') END
      WHERE id = $3
-     RETURNING id, slug, previews_enabled, compose_service, compose_auto_port, container_port, health_check_path, env_vars, idle_timeout_sec, memory_limit_mb, cpu_limit, pids_limit,
+     RETURNING id, slug, root_directory, watch_paths, previews_enabled, compose_service, compose_auto_port, container_port, health_check_path, env_vars, idle_timeout_sec, memory_limit_mb, cpu_limit, pids_limit,
                install_command, build_command, start_command),
      disabled AS (DELETE FROM preview_pulls WHERE project_id IN (SELECT id FROM changed WHERE NOT previews_enabled))
      SELECT * FROM changed`,
     [containerPort ?? null, envVars ? JSON.stringify(envVars) : null, id, idleTimeoutSec ?? null, memoryLimitMb, cpuLimit, pidsLimit,
-      healthCheckPath ?? null, installCommand ?? null, buildCommand ?? null, startCommand ?? null, composeService, containerPort !== undefined, req.body.previewsEnabled]
+      healthCheckPath ?? null, installCommand ?? null, buildCommand ?? null, startCommand ?? null, composeService, containerPort !== undefined, req.body.previewsEnabled, req.body.rootDirectory, req.body.watchPaths]
   );
 
   if (!res.rows[0]) {
@@ -319,7 +355,7 @@ app.delete<{ Params: { id: string } }>("/projects/:id", { schema: { params: uuid
 
 async function deleteProject(id: string, retiringPreview = false) {
   const { rows: [target] } = await db.query("SELECT server_id FROM projects WHERE id=$1", [id]);
-  return withServer(target?.server_id, async () => {
+  return withoutShare(id, () => withServer(target?.server_id, async () => {
     const client = await db.connect();
     let removed;
     try {
@@ -384,7 +420,7 @@ async function deleteProject(id: string, retiringPreview = false) {
     // Its Funnel node (if any) leaves the tailnet; the row went with the project.
     reconcileFunnels(redis).catch(() => {});
     return true;
-  });
+  }));
 }
 
 app.get<{ Params: { id: string } }>("/deployments/:id", { schema: { params: uuidParams } }, async (req, reply) => {
@@ -422,10 +458,12 @@ app.get<{ Params: { id: string } }>("/deployments/:id/logs", { schema: { params:
 
 async function start() {
   await migrate();
-  await loadInstanceId();
+  await prepareNetwork(await loadInstanceId());
   await redis.connect();
   ensureTunnel().catch(error => app.log.error(error, "Could not start the tunnel connector"));
   startFunnels(redis);
+  reconcileShares();
+  setInterval(reconcileShares, 60_000).unref();
   startPreviewJobs(id => deleteProject(id, true), app.log);
   resumeDatabases(message => app.log.info(message)).catch(error => app.log.error(error, "Could not resume database provisioning"));
   // Loopback behind Caddy on a host install; API_HOST=0.0.0.0 when Caddy runs in another container.

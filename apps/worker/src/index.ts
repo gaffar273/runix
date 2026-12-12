@@ -6,6 +6,7 @@ import { projectUrl } from "@runix/shared/domain";
 import { activateDeployment, db, githubRepo, linkedDatabaseEnv, loadInstanceId, migrate, repoToken, withServer } from "@runix/db";
 import { createRedisClient, DEPLOY_STREAM, enqueueDeployment, type RedisClient } from "@runix/queue";
 import { cloneRepo } from "./git.js";
+import { sourceDirectory, missingVariables } from "./source.js";
 import { extractUpload } from "./archive.js";
 import path from "node:path";
 import { buildAndRunContainer } from "./docker.js";
@@ -100,7 +101,7 @@ async function processMessage(redis: RedisClient, messageId: string, deploymentI
   try {
     const { rows: [project] } = await db.query(
       `SELECT d.id, d.project_id, d.commit_sha, d.status, d.source_archive, p.user_id,
-              p.server_id, s.domain, s.https, s.http_port, p.slug, p.repo_url, p.branch, p.deployment_mode, p.container_port, p.health_check_path,
+              p.root_directory, p.server_id, s.domain, s.https, s.http_port, p.slug, p.repo_url, p.branch, p.deployment_mode, p.container_port, p.health_check_path,
               p.env_vars, p.memory_limit_mb, p.cpu_limit, p.pids_limit,
               p.compose_service, p.compose_auto_port, p.compose_template, p.compose_secret,
               p.install_command, p.build_command, p.start_command
@@ -169,6 +170,8 @@ async function processMessage(redis: RedisClient, messageId: string, deploymentI
       await db.query("UPDATE deployments SET commit_sha = COALESCE(commit_sha, $2) WHERE id = $1", [deploymentId, checkout.commitSha]);
     }
 
+    const checkout = await sourceDirectory(buildDir, project.root_directory);
+    if (project.root_directory) appendLog("Root directory: " + project.root_directory + "\n");
     // Linked databases add their connection URLs (by name only in the log: the values are secrets).
     const linked = await linkedDatabaseEnv(project.project_id);
     const overridden = Object.keys(linked).filter(name => project.env_vars?.[name] !== undefined);
@@ -177,22 +180,27 @@ async function processMessage(redis: RedisClient, messageId: string, deploymentI
         (overridden.length ? ` (replacing the project's own ${overridden.join(", ")})` : "") + "\n");
     }
     const envVars: Record<string, string> = { ...project.env_vars ?? {}, ...linked };
+    const missing = await missingVariables(checkout, envVars).catch(() => []);
+    // Publish warnings before activation. A CLI following logs stops polling as soon as it sees "live".
+    if (missing.length) {
+      appendLog("Warning: variables in .env.example are not set: " + missing.join(", ") + "\n");
+      await pendingFlush?.catch(() => {});
+      await flushLogs().catch(() => {});
+    }
     const commands = { install: project.install_command, build: project.build_command, start: project.start_command };
     const options = { envVars, commands, onLog: appendLog, signal: controller.signal };
     if (project.deployment_mode === "compose") {
-      const checkout = buildDir;
       await withServer(project.server_id, () => deployCompose(redis, project, checkout, options));
       appendLog(`\nLIVE AT: ${projectUrl(project.slug, project)}\n`);
       return;
     }
-    if (project.deployment_mode !== "static" && await isPlainStaticSite(buildDir, commands)) {
+    if (project.deployment_mode !== "static" && await isPlainStaticSite(checkout, commands)) {
       // Activation, routing and rollback all read the project's mode, so the switch is saved.
       await db.query("UPDATE projects SET deployment_mode = 'static' WHERE id = $1", [project.project_id]);
       appendLog(`\nNo Dockerfile or package.json, but an index.html: this is a static site. ` +
         `Switched the project from ${project.deployment_mode} to static mode.\n`);
       project.deployment_mode = "static";
     }
-    const checkout = buildDir;
     await withServer(project.server_id, async () => {
       if (project.server_id) appendLog("Using remote Docker over SSH for " + project.domain + "\n");
       const site = project.deployment_mode === "static"

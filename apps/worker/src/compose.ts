@@ -8,7 +8,7 @@ import { ensureAppNetwork, mappedPort, waitForReady } from "@runix/shared/contai
 import { projectUrl } from "@runix/shared/domain";
 import { docker, remoteEngine } from "@runix/shared/engine";
 import { composePlan, type StackProject } from "./compose-plan.js";
-import { runCommandStream } from "./docker.js";
+import { recordImageSize, runCommandStream } from "./docker.js";
 
 const labelArgs = (labels: Record<string, string>) =>
   Object.entries(labels).flatMap(([key, value]) => ["--label", key + "=" + value]);
@@ -110,6 +110,7 @@ export async function deployCompose(redis: RedisClient, project: StackProject, d
           await docker(["stop", "-t", "10", ...old]);
         }
         await compose(["up", "-d", "--no-build", "--no-recreate", "--pull", "never", "--wait", "--wait-timeout", String(timeout)]);
+        await recordImageSize(id, plan.container, onLog);
         const port = await mappedPort(plan.container, plan.port);
         // A stateful SSH target must pass readiness on its private bridge before
         // becoming resolvable by Caddy. Never advertise two writers on one alias.

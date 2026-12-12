@@ -55,7 +55,7 @@ export function TunnelSettings() {
     {error && <p role="alert">{error}</p>}
     {data && data.mode !== "tunnel" && <p className="empty">This server runs in <strong>{data.mode}</strong> mode,
       so app links still use {data.mode === "lan" ? "plain HTTP" : "this server's own certificates"}. If the tunnel is how
-      visitors reach it, set <code>RUNIX_MODE=tunnel</code> (installer: <code>--mode tunnel</code>).</p>}
+      visitors reach it, choose Cloudflare Tunnel in <a href="#settings/network">Settings → Network</a>.</p>}
 
     {tunnel && <>
       <dl className="details">
@@ -82,15 +82,16 @@ export function TunnelSettings() {
         {data.hostnames.length > 0 && data.hostnames[0].split(".").length > 2 && <li>Cloudflare's free certificate covers
           one level of subdomains. For <code>{data.hostnames[1]}</code> to get HTTPS, use a base domain directly under
           your zone (for example <code>example.com</code> or <code>apps.example.com</code> with Advanced Certificate Manager).</li>}
-        {!tunnel && <li>Paste the token here.</li>}
+        <li>Paste the token only in this dashboard. If you shared it in a chat or log, rotate it in Cloudflare
+          and enter the new token here.</li>
       </ol>
     </div>}
 
     {data && <form className="domainAdd" onSubmit={save}>
-      <label>{tunnel ? "Replace the tunnel token" : "Tunnel token"}
+      <label>{tunnel ? "Rotate token · paste the new token from Cloudflare" : "Tunnel token"}
         <input required type="password" autoComplete="off" placeholder="eyJhIjoi…" value={token} disabled={busy}
           onChange={event => setToken(event.target.value)} /></label>
-      <button disabled={busy}>{busy ? "Starting…" : tunnel ? "Replace" : "Connect"}</button>
+      <button disabled={busy}>{busy ? "Starting…" : tunnel ? "Replace token" : "Connect"}</button>
     </form>}
   </section>;
 }

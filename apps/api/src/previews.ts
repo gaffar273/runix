@@ -107,10 +107,10 @@ async function recordPull(parentId: string, repo: string, event: PullEvent, deli
         const { rows } = await client.query(
           `INSERT INTO projects (preview_parent_id, preview_number, name, slug, repo_url, branch, user_id, server_id, team_id,
               deployment_mode, container_port, health_check_path, idle_timeout_sec, memory_limit_mb, cpu_limit,
-              pids_limit, compose_service, compose_auto_port)
+              pids_limit, compose_service, compose_auto_port, root_directory)
            SELECT id, $2, name || ' · PR #' || $2::integer, $3, $4, $5, user_id, server_id, team_id,
               deployment_mode, container_port, health_check_path, idle_timeout_sec, memory_limit_mb, cpu_limit,
-              pids_limit, compose_service, compose_auto_port FROM projects WHERE id=$1
+              pids_limit, compose_service, compose_auto_port, root_directory FROM projects WHERE id=$1
            ON CONFLICT (slug) DO NOTHING RETURNING id`,
           [parentId, number, previewSlug(parent.slug, number, fallback), "https://github.com/" + repo, pr.head.ref]);
         preview = rows[0];

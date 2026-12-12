@@ -98,9 +98,18 @@ jobs:
           curl -fsS http://localhost/api/health
           docker compose ps
 
-      - name: Deploy a Python app through Railpack
+      - name: Check first-run setup, network changes and restart
         run: |
           npm ci --no-audit --no-fund
+          npm run build --workspace @runix/cli
+          if [ "${{ matrix.arch }}" = arm64 ]; then
+            node .github/e2e/start.mjs "$RUNIX_VERSION" --shell-only --cli
+          else
+            node .github/e2e/start.mjs "$RUNIX_VERSION" --cli
+          fi
+
+      - name: Deploy a Python app through Railpack
+        run: |
           export RUNIX_SETUP_KEY=$(docker compose exec -T api setup-key)
           bash .github/e2e/run.sh app http://localhost localhost
 
