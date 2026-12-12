@@ -1,3 +1,4 @@
+import { Database, HardDrive, Plus } from "lucide-react";
 import React, { useEffect, useState } from "react";
 import { api, useMe } from "./auth.jsx";
 import { copyTextToClipboard } from "./coolify/clipboard.js";
@@ -48,6 +49,7 @@ function Secret({ value, label }) {
 // List and create
 
 export function DatabaseList() {
+  const [adding, setAdding] = useState(false);
   const [databases, setDatabases] = useState(null);
   const [engines, setEngines] = useState([]);
   const [form, setForm] = useState({ name: "", engine: "postgres", version: "", memoryLimitMb: 512 });
@@ -82,14 +84,17 @@ export function DatabaseList() {
   }
 
   return <>
-    <div className="projectTitle workspaceTitle"><h1>Databases</h1></div>
+    <div className="projectTitle workspaceTitle"><h1>Databases</h1>
+      {!adding && <button onClick={() => setAdding(true)}><Plus />New database</button>}</div>
+    {error && !adding && <p role="alert">{error}</p>}
     <section className="projectCatalog">
       {!databases && !error && <p className="card empty">Loading databases…</p>}
-      {databases?.length === 0 && <p className="card empty">No databases yet. Create one below; it starts private, reachable only by apps on this server.</p>}
+      {databases?.length === 0 && !adding && <div className="emptyPanel"><Database /><h2>No databases yet</h2>
+        <p>New databases start private. Link one to a project to share its connection URL.</p></div>}
       {databases?.length > 0 && <div className="deploymentGroup">
         <div className="eventColumns"><span>Database</span><span>Engine</span><span>Status</span><span>Last backup</span></div>
         {databases.map(database => <a key={database.id} className="deploymentEvent" href={"#database/" + database.id}>
-          <strong>{database.name}{database.public && <small className="badge">public :{database.public_port}</small>}</strong>
+          <strong className="eventProject"><Database />{database.name}{database.public && <small className="badge">public :{database.public_port}</small>}</strong>
           <small className="eventSource">{engineLabels[database.engine]} {database.version}{database.links ? ` · ${database.links} linked` : ""}</small>
           <DatabaseStatus status={database.status} state={database.state} />
           <small>{database.last_backup
@@ -99,8 +104,8 @@ export function DatabaseList() {
       </div>}
     </section>
 
-    <form className="card editor" onSubmit={create}>
-      <h2>New database</h2>
+    {adding && <form className="card editor" onSubmit={create}>
+      <h2><Database /> New database</h2>
       <div className="pair">
         <label>Name<input required maxLength="63" pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?" placeholder="shop-db" value={form.name}
           onChange={event => setForm({ ...form, name: event.target.value.toLowerCase() })} /></label>
@@ -118,8 +123,9 @@ export function DatabaseList() {
       <p className="empty">Its data lives in a Docker volume that survives restarts and upgrades of the container. It gets a random
         password and no public port; link it to a project to hand the app its connection URL.</p>
       {error && <p role="alert">{error}</p>}
-      <div className="actions"><button disabled={busy || !engines.length}>{busy ? "Creating…" : "Create database"}</button></div>
-    </form>
+      <div className="actions"><button disabled={busy || !engines.length}>{busy ? "Creating…" : "Create database"}</button>
+        <button type="button" className="quiet" disabled={busy} onClick={() => { setError(""); setAdding(false); }}>Cancel</button></div>
+    </form>}
 
     <BackupDestinations />
   </>;
@@ -162,7 +168,7 @@ function BackupDestinations() {
   }
 
   return <section className="card editor">
-    <h2>Backup destinations</h2>
+    <h2><HardDrive /> Backup destinations</h2>
     {destinations?.length === 0 && <p className="empty">No destinations yet.</p>}
     {destinations?.map(destination => <div className="domainRow" key={destination.id}>
       <div>
@@ -194,8 +200,8 @@ function BackupDestinations() {
         </select></label>
       </div>
       {kind === "local" && (user?.admin
-        ? <label>Folder<input name="path" placeholder="Empty: data/backups in the Runix folder" />
-            <small className="empty">An absolute path. In Docker Compose it is inside the Runix containers: mount a host folder there to keep backups outside Docker.</small></label>
+        ? <label>Folder<input name="path" placeholder="data/backups" />
+            <small className="empty">Leave blank to use data/backups or enter an absolute path. In Docker Compose, mount a host folder to keep backups outside Docker.</small></label>
         : <p className="empty">Backups go to the server's <code>data/backups</code> folder. Only an admin can choose another folder.</p>)}
       {kind === "s3" && <>
         <div className="pair">
@@ -263,7 +269,7 @@ export function DatabaseDetail({ id, projects }) {
   return <>
     <div className="projectTitle resourceTitle">
       <div className="resourceIdentity">
-        <h1>{data.name}</h1>
+        <Database /><h1>{data.name}</h1>
         <DatabaseStatus status={data.status} state={data.state} />
       </div>
     </div>

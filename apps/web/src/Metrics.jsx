@@ -24,7 +24,7 @@ export function Metrics({ projectId }) {
 
   const { proxy, container } = metrics ?? {};
   const latency = value => value == null ? "—" : value.toLocaleString(undefined, { maximumFractionDigits: 1 }) + " ms";
-  return <section className="card editor"><h2>Metrics</h2>
+  return <section className="metrics"><h2>Metrics</h2>
     {error && <p role="alert">{error}</p>}
     {!metrics && !error && <p>Loading metrics…</p>}
     {metrics && <dl className="details">

@@ -1,5 +1,6 @@
 import React, { useState } from "react";
-import { ArrowUpRight, Box, ChevronRight, CloudUpload, FolderGit2, GitBranch, GitCommitHorizontal, GitPullRequest, Layers, LayoutGrid, List, Plus, Search, SlidersHorizontal } from "lucide-react";
+import { Activity, ArrowUpRight, CircleCheck, Moon, Box, ChevronRight, CloudUpload, FolderGit2, GitBranch, GitCommitHorizontal, GitPullRequest, Layers, LayoutGrid, List, Plus, Search, SlidersHorizontal } from "lucide-react";
+import { StackArt } from "./brand.jsx";
 import { useLocalStorage } from "usehooks-ts";
 
 // A stable mirrored pixel mark derived from the project ID.
@@ -54,6 +55,26 @@ function ProjectCard({ project: p, latest, Status }) {
   </article>;
 }
 
+function Summary({ projects, deployments }) {
+  const series = deployments?.slice(0, 24).reverse();
+  return <div className="summary">
+    {[[Layers, "Total projects", projects.length],
+      [CircleCheck, "Live apps", projects.filter(p => p.active_status === "live").length],
+      [Moon, "Sleeping", projects.filter(p => p.active_status === "sleeping").length]
+    ].map(([Icon, label, count]) => <div key={label}>
+      <span><Icon />{label}</span><strong>{count}</strong>
+    </div>)}
+    <a href="#deployments" aria-label="View recent deployment activity">
+      <span><Activity />Deployment activity <ArrowUpRight /></span>
+      {series?.length ? <div className="activityStrip">
+        {Array.from({ length: 24 - series.length }, (_, i) => <i key={i} />)}
+        {series.map(d => <i key={d.id} className={d.status}
+          title={d.project_name + " · " + d.status + " · " + relativeTime(d.created_at)} />)}
+      </div> : <small>{!series ? "—" : "No deployments yet"}</small>}
+    </a>
+  </div>;
+}
+
 export function Catalog({ projects, deployments, canCreate, Status }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
@@ -66,10 +87,13 @@ export function Catalog({ projects, deployments, canCreate, Status }) {
   );
   return <section className="catalog" aria-label="Projects">
     <div className="projectTitle workspaceTitle">
-      <h1>Projects <span className="total">{projects.length}</span></h1>
-      {canCreate && <a className="primary" href="#new"><Plus />New project</a>}
+      <h1>Overview</h1>
+      {canCreate && projects.length > 0 && <a className="primary" href="#new"><Plus />New project</a>}
     </div>
+    {projects.length > 0 && <>
+    <Summary projects={projects} deployments={deployments} />
     <div className="catalogControls">
+      <h2>Projects <span className="total">{projects.length}</span></h2>
       <label className="findProject"><Search /><input type="search" aria-label="Search projects" placeholder="Search projects…" value={query} onChange={e => setQuery(e.target.value)} /></label>
       <label className="statusFilter"><SlidersHorizontal /><select aria-label="Filter projects" value={filter} onChange={e => setFilter(e.target.value)}>
         <option value="all">All projects</option><option value="live">Live apps</option><option value="sleeping">Sleeping</option>
@@ -80,13 +104,14 @@ export function Catalog({ projects, deployments, canCreate, Status }) {
         <button title="List" aria-label="List" aria-pressed={view === "list"} onClick={() => setView("list")}><List /></button>
       </div>
     </div>
+    </>}
     <div className={"projectsGrid " + view}>
       {matches.map(p => <ProjectCard project={p} latest={latest.get(p.id)} Status={Status} key={p.id} />)}
     </div>
-    {!matches.length && <div className="emptyPanel"><Layers />
-      <h2>{projects.length ? "No matching projects" : "No projects yet"}</h2>
+    {!matches.length && <div className="emptyPanel">{projects.length ? <Search /> : <StackArt />}
+      <h2>{projects.length ? "No matching projects" : canCreate ? "Deploy your first project" : "No projects yet"}</h2>
       {projects.length ? <button className="quiet" onClick={() => { setQuery(""); setFilter("all"); }}>Clear filters</button> :
-        canCreate ? <><p>Import a repository, deploy a folder or start with a one-click app.</p><a href="#new" className="quiet actionLink">Create your first project</a></> :
+        canCreate ? <><p>Import a repository, deploy a folder or start with a one-click app.</p><a href="#new" className="primary"><Plus />New project</a></> :
           <p>A team admin can add a project here.</p>}
     </div>}
   </section>;
