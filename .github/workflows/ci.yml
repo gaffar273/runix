@@ -64,6 +64,7 @@ jobs:
           npm run migrate
 
       - name: Check pull request previews and team permissions
+        timeout-minutes: 4
         run: node .github/e2e/previews.mjs
 
       - name: Boot the API and call it
