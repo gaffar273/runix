@@ -1,3 +1,4 @@
+import { SettingsSection } from "./coolify/settings.jsx";
 import React, { useState } from "react";
 import { Activity, ChevronDown, Layers } from "lucide-react";
 import "./overview.css";
@@ -17,8 +18,7 @@ function ProjectStatus({ projects, filter, onFilter }) {
   const counts = { live: 0, sleeping: 0, inactive: 0 };
   for (const project of projects) counts[projectState(project)]++;
   let offset = 0;
-  return <section className="overviewPanel statusPanel">
-    <h2><Layers />Project status</h2>
+  return <SettingsSection className="statusPanel" title={<><Layers /> Project status</>}>
     <div className="statusContent">
       <div className="statusDial">
         <svg viewBox="0 0 120 120" aria-hidden="true">
@@ -41,7 +41,7 @@ function ProjectStatus({ projects, filter, onFilter }) {
         </button>)}
       </div>
     </div>
-  </section>;
+  </SettingsSection>;
 }
 
 const shortDate = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" });
@@ -114,20 +114,18 @@ function DeploymentActivity({ deployments, cutoff, error }) {
   const series = dailyActivity(deployments ?? [], days, cutoff);
   const total = series.reduce((n, day) => n + day.count, 0);
   const partial = series[0].partial;
-  return <section className="overviewPanel activityPanel">
-    <div className="activityHeader">
-      <h2><Activity />Deployment activity</h2>
+  return <SettingsSection className="activityPanel" title={<><Activity /> Deployment activity</>} actions={<div className="activityHeader">
       <label><select aria-label="Activity period" value={days} onChange={e => setDays(Number(e.target.value))}>
         {[7, 14, 30].map(n => <option key={n} value={n}>Last {n} days</option>)}
       </select><ChevronDown /></label>
-    </div>
+    </div>}>
     {error || !deployments ? <p className="empty">{error ? "Activity unavailable" : "Loading activity…"}</p> :
       <><div className="activityTotal"><strong>{total}</strong> {total === 1 ? "deployment" : "deployments"}
         {partial && <small>From the latest 50 across workspaces</small>}</div>
         {series.length > 1 ? <ActivityPlot key={days} series={series} /> :
           <p className="empty">Only today's activity is available.</p>}
       </>}
-  </section>;
+  </SettingsSection>;
 }
 
 export function Overview({ projects, filter, onFilter, deployments, cutoff, error }) {

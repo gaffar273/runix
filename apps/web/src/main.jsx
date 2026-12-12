@@ -7,8 +7,9 @@ import "./coolify/theme.css";
 import { copyTextToClipboard } from "./coolify/clipboard.js";
 import "./style.css";
 import "./workspace.css";
+import "./coolify/settings.css";
 import { useEventListener, useInterval, useLocalStorage } from "usehooks-ts";
-import { Activity, ArrowLeft, ArrowRight, ChartNoAxesCombined, Cloud, FolderGit2, GitBranch, GitCommitHorizontal, KeyRound, Network, Rocket, Settings2, UserRound, Users } from "lucide-react";
+import { Activity, ArrowLeft, ArrowRight, Cloud, FolderGit2, GitBranch, GitCommitHorizontal, KeyRound, Network, Rocket, UserRound, Users, Server, Eye, EyeOff } from "lucide-react";
 import { Catalog, ProjectMark, relativeTime } from "./catalog.jsx";
 import { Teams, manages } from "./teams.jsx";
 import { Navigation } from "./navigation.jsx";
@@ -19,24 +20,10 @@ import { NetworkSettings } from "./network.jsx";
 import { QuickLink, HostingStatus, PowerWarning } from "./hosting.jsx";
 import { TunnelSettings } from "./tunnel.jsx";
 import { FunnelSettings } from "./funnel.jsx";
-import { DatabaseDetail, DatabaseList, engineLabels } from "./databases.jsx";
-
-function SectionNav({ title, sections, current, base }) {
-  const link = slug => base + (slug ? "/" + slug : "");
-  return <>
-    <nav className="configurationNav" aria-label={title}>
-      {sections.map(([slug, label, Icon]) =>
-        <a key={slug} className={"nav" + (slug === current ? " active" : "")}
-          aria-current={slug === current ? "page" : undefined} href={link(slug)}>
-          {Icon && <Icon />}{label}
-        </a>)}
-    </nav>
-    <select className="sectionPicker" aria-label={title} value={current}
-      onChange={event => { location.hash = link(event.target.value); }}>
-      {sections.map(([slug, label]) => <option value={slug} key={slug}>{label}</option>)}
-    </select>
-  </>;
-}
+import { DatabaseDetail, DatabaseList, databaseSections, engineLabels } from "./databases.jsx";
+import { Domains } from "./coolify/domains.jsx";
+import { SettingsSection, CopyButton, projectPages, currentProjectPage } from "./coolify/settings.jsx";
+import { PageHeader } from "./resources.jsx";
 
 function ResourceLimitFields({ config, onChange, disabled, compose }) {
   return <fieldset className="limits" disabled={disabled}>
@@ -74,14 +61,13 @@ function CliDeploy() {
     "cd my-project",
     "runix deploy",
   ].join("\n");
-  return <details className="card editor cliDeploy">
-    <summary><strong>Deploy a folder from your computer</strong> <small className="empty">· no Git needed</small></summary>
+  return <SettingsSection title="Deploy a folder from your computer" collapsible>
     <p className="empty">Needs Node.js 20 or newer. The first <code>runix deploy</code> creates the project and remembers it in
       a <code>.runix</code> folder; run it again to ship changes. In a Git repository it follows <code>.gitignore</code>.</p>
     <pre className="commands">{commands}</pre>
     <small className="empty">For a Compose project, use <code>runix deploy --mode compose</code> on the first deploy.</small>
     <button type="button" className="quiet" onClick={() => copyTextToClipboard(commands)}>Copy commands</button>
-  </details>;
+  </SettingsSection>;
 }
 
 // Adapted from Coolify's project/add-empty.blade.php.
@@ -125,10 +111,9 @@ function CreateProject({ onCreate, onCancel, teams, scope }) {
     } catch (err) { setError(err.message); }
     finally { setBusy(false); }
   }
-  return <><div className="workspaceTitle"><h1>New project</h1></div>
-    <div className="projectSetup"><div className="setupSources">
-    {templates.length > 0 && <section className="card editor">
-      <h2><Rocket /> One-click apps</h2>
+  return <><PageHeader title="New project" description="Choose a source, then configure where your app will run." />
+    <div className="projectSetup"><div>
+    {templates.length > 0 && <SettingsSection title={<><Rocket /> One-click apps</>}>
       <div className="resourceActions templateChoices">
         {templates.map(app => <button key={app.id} className={template?.id === app.id ? "" : "quiet"}
           aria-pressed={template?.id === app.id} disabled={busy} onClick={() => choose(app)}>{app.name}</button>)}
@@ -136,17 +121,16 @@ function CreateProject({ onCreate, onCancel, teams, scope }) {
       {template && <><small className="empty">{template.memory} MB memory · {template.cpu} CPU · persistent storage.
         Open the app after deployment to set up the first admin account.</small>
         <button className="quiet" onClick={() => choose(null)} disabled={busy}>Use Git or a folder instead</button></>}
-    </section>}
+    </SettingsSection>}
     {!template && <>
-    <section className="card editor">
-      <h2><FolderGit2 /> Import Git repository</h2>
+    <SettingsSection title={<><FolderGit2 /> Import Git repository</>}>
       <RepoPicker onPick={pick} />
-    </section>
+    </SettingsSection>
     <CliDeploy />
     </>}
     </div>
-    <form className="card editor" onSubmit={submit}>
-    <h2>Project details</h2>
+    <form className="configForm" onSubmit={submit}>
+    <SettingsSection title="Project details">
     {teams.some(t => manages(t.role)) && <label>Workspace<select name="teamId" defaultValue={teams.some(t => t.id === scope && manages(t.role)) ? scope : ""}>
       <option value="">Personal</option>
       {teams.filter(t => manages(t.role)).map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
@@ -159,11 +143,14 @@ function CreateProject({ onCreate, onCancel, teams, scope }) {
     <label>Root directory<input name="rootDirectory" placeholder="Repository root" maxLength="512" spellCheck="false" />
       <small className="empty">For a monorepo, enter a folder such as apps/api.</small></label>
     {mode === "compose" && <ComposeFields />}</>}
+    </SettingsSection>
+    <SettingsSection title="Deployment server">
     <ServerPicker mode={mode} />
     {!template && mode !== "static" && <ResourceLimitFields key={mode} compose={mode === "compose"} disabled={busy} />}
     {mode === "serverless" && <label>Idle timeout (seconds)<input name="idleTimeoutSec" type="number" min="1" max="2147483647" defaultValue="300" required /></label>}
     {error && <p role="alert">{error}</p>}
     <div className="actions"><button disabled={busy}>{template ? "Deploy " + template.name : "Create project"}</button><button className="quiet" type="button" onClick={onCancel}>Cancel</button></div>
+    </SettingsSection>
   </form></div></>;
 }
 
@@ -209,7 +196,10 @@ function LinkedDatabases({ project }) {
 }
 
 // Adapted from Coolify's shared environment-variable view and general settings.
-function Config({ project, variables }) {
+function Config({ project, section }) {
+  const variables = section === "environment";
+  const [visible, setVisible] = useState(false);
+  const [filter, setFilter] = useState(null);
   const variableId = useRef(0);
   const [block, setBlock] = useState("");
   const compose = project.deployment_mode === "compose";
@@ -218,6 +208,7 @@ function Config({ project, variables }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   useEffect(() => {
+    if (section === "danger") return;
     let current = true;
     api("/projects/" + project.id + "/config").then(data => {
       if (!current) return;
@@ -233,7 +224,7 @@ function Config({ project, variables }) {
       });
     }).catch(err => { if (current) setError(err.message); });
     return () => { current = false; };
-  }, [project.id]);
+  }, [project.id, section]);
 
   async function deleteProject() {
     if (prompt(`Type "${project.slug}" to delete this project and everything it runs.` +
@@ -254,6 +245,7 @@ function Config({ project, variables }) {
       const rows = new Map(config.vars.filter(row => row.key || row.value).map(row => [row.key, row]));
       for (const [key, value] of Object.entries(incoming)) rows.set(key, { id: ++variableId.current, key, value });
       setConfig({ ...config, vars: [...rows.values()] });
+      setFilter(null);
       setMessage("Review " + Object.keys(incoming).join(", ") + " and save to apply.");
       setBlock("");
     } catch (err) { setError(err.message); }
@@ -270,35 +262,53 @@ function Config({ project, variables }) {
     setMessage("");
     try {
       const envVars = Object.fromEntries(config.vars.map(({ key, value }) => [key, value]));
+      if (variables && config.vars.some(row => !row.key || row.key.includes("="))) {
+        setFilter(null);
+        throw new Error("Each variable needs a name without an equals sign.");
+      }
       if (variables && Object.keys(envVars).length !== config.vars.length) throw new Error("Use a different name for each variable.");
       const commands = { installCommand: config.install.trim(), buildCommand: config.build.trim() };
-      const changes = variables ? { envVars } : project.deployment_mode === "static" ? commands : {
-        ...(!project.compose_template && { containerPort: config.port === "" ? null : Number(config.port) }),
-        memoryLimitMb: Number(config.memoryLimitMb),
+      const changes = variables ? { envVars } : section === "healthcheck" ? {
         healthCheckPath: config.healthCheckPath.trim(),
-        cpuLimit: Number(config.cpuLimit), pidsLimit: Number(config.pidsLimit),
+      } : section === "limits" ? {
+        memoryLimitMb: Number(config.memoryLimitMb), cpuLimit: Number(config.cpuLimit), pidsLimit: Number(config.pidsLimit),
+      } : project.deployment_mode === "static" ? commands : {
+        ...(!project.compose_template && { containerPort: config.port === "" ? null : Number(config.port) }),
         ...(compose ? (!project.compose_template && { composeService: config.service.trim() }) :
           { ...commands, startCommand: config.start.trim() }),
       };
-      if (!variables && !project.compose_template) {
+      if (!section && !project.compose_template) {
         changes.rootDirectory = config.root.trim();
         changes.watchPaths = config.watch.split("\n").map(line => line.trim()).filter(Boolean);
       }
-      if (!variables && project.deployment_mode === "serverless") changes.idleTimeoutSec = Number(config.timeout);
+      if (!section && project.deployment_mode === "serverless") changes.idleTimeoutSec = Number(config.timeout);
       await api("/projects/" + project.id + "/config", "PATCH", changes);
-      setMessage(!variables && project.deployment_mode === "serverless" ? "Saved." : "Saved. Changes apply on the next deployment.");
+      setMessage(!section && project.deployment_mode === "serverless" ? "Saved." : "Saved. Changes apply on the next deployment.");
     } catch (err) { setError(err.message); }
     finally { setBusy(false); }
   }
 
-  return <form className="card editor" onSubmit={save}>
-    <div className="sectionTitle">
-      <h2>{variables ? "Environment variables" : "General"}</h2>
-      {config && <button disabled={busy || Boolean(block.trim())}>Save</button>}
-    </div>
-    {variables && <LinkedDatabases project={project} />}
-    {variables && config && <>
-      <fieldset disabled={busy}>
+  if (section === "danger") return <SettingsSection title="Danger zone">
+    <h3>Delete project</h3>
+    <p className="empty">{compose ? "Deletes all services, named volumes, stored data and deployment history." :
+      "Stops the app and deletes its images, static files and deployment history."} This cannot be undone.</p>
+    <button type="button" className="danger" disabled={busy} onClick={deleteProject}>Delete {project.name}</button>
+    {error && <p role="alert">{error}</p>}
+  </SettingsSection>;
+
+  // Keep a matching row mounted while its name is being edited.
+  function searchVariables(query) {
+    const term = query.trim().toLowerCase();
+    setFilter(query ? { query, ids: new Set(config.vars.filter(row => row.key.toLowerCase().includes(term)).map(row => row.id)) } : null);
+  }
+  const matches = filter ? config.vars.filter(row => filter.ids.has(row.id)) : config?.vars;
+  const submit = <button disabled={busy || !config || Boolean(block.trim())}>{busy ? "Saving…" : "Save"}</button>;
+  return <form className="configForm" onSubmit={save}>
+    {variables && <SettingsSection title="Environment variables" actions={<>
+      <button type="button" className="quiet" onClick={() => setVisible(!visible)}>
+        {visible ? <EyeOff /> : <Eye />}{visible ? "Hide" : "Reveal"} values</button>{submit}</>}>
+      <LinkedDatabases project={project} />
+      {config && <fieldset disabled={busy}>
         <details>
           <summary>Paste a .env file</summary>
           <label>Variables<textarea rows="5" autoComplete="off" spellCheck="false" value={block}
@@ -307,23 +317,44 @@ function Config({ project, variables }) {
           <button type="button" className="quiet" disabled={!block.trim()} onClick={importVariables}>Import variables</button>
         </details>
         {config.vars.length === 0 && <p className="empty">No environment variables configured.</p>}
-        {config.vars.map((variable, index) => <div className="variable" key={variable.id}>
+        {!visible && matches.some(row => row.value.includes("\n")) && <p className="empty">Reveal values to edit multiline variables.</p>}
+        {!!config.vars.length && <input type="search" aria-label="Search variable names" placeholder="Search variable names…" value={filter?.query ?? ""} onChange={event => searchVariables(event.target.value)} />}
+        {!!config.vars.length && !matches.length && <p className="empty">No matching variables.</p>}
+        {matches.map((variable, index) => <div className="variable" key={variable.id}>
           <label>Name<input required pattern="[^=]+" value={variable.key} placeholder="API_URL" onChange={event => changeVariable(variable.id, { key: event.target.value })} /></label>
-          <label>Value<textarea rows="1" spellCheck="false" value={variable.value} onChange={event => changeVariable(variable.id, { value: event.target.value })} /></label>
-          <button className="quiet" type="button" aria-label={"Remove variable " + (index + 1)} onClick={() => setConfig({ ...config, vars: config.vars.filter(row => row.id !== variable.id) })}>Remove</button>
+          <label>Value{visible ?
+            <textarea rows="1" spellCheck="false" value={variable.value} onChange={event => changeVariable(variable.id, { value: event.target.value })} /> :
+            <input type="password" autoComplete="new-password" value={variable.value} readOnly={variable.value.includes("\n")}
+              title={variable.value.includes("\n") ? "Reveal values to edit multiple lines" : undefined}
+              onPaste={event => {
+                const text = event.clipboardData.getData("text");
+                if (!text.includes("\n") || variable.value.includes("\n")) return;
+                event.preventDefault();
+                const { selectionStart, selectionEnd } = event.currentTarget;
+                changeVariable(variable.id, { value: variable.value.slice(0, selectionStart) + text + variable.value.slice(selectionEnd) });
+              }}
+              onChange={event => changeVariable(variable.id, { value: event.target.value })} />}</label>
+          <button className="quiet" type="button" aria-label={"Remove variable " + (index + 1)} onClick={() => { if (config.vars.length === 1) setFilter(null); setConfig({ ...config, vars: config.vars.filter(row => row.id !== variable.id) }); }}>Remove</button>
         </div>)}
-        <button className="quiet" type="button" onClick={() => setConfig({ ...config, vars: [...config.vars, { id: ++variableId.current, key: "", value: "" }] })}>＋ Add variable</button>
-      </fieldset>
-    </>}
-    {!variables && <>
+        <button className="quiet" type="button" onClick={() => {
+          setFilter(null);
+          setConfig({ ...config, vars: [...config.vars, { id: ++variableId.current, key: "", value: "" }] });
+        }}>＋ Add variable</button>
+      </fieldset>}
+    </SettingsSection>}
+    {!section && <>
+      <SettingsSection id="application-section" title="Application details">
       <dl className="details">
         <div><dt>Name</dt><dd>{project.name}</dd></div>
         <div><dt>Deployment server</dt><dd>{project.server_name || "Local server"}</dd></div>
         <div><dt>Deployment mode</dt><dd>{compose ? "Docker Compose" : project.deployment_mode === "static" ? "Static site" : project.deployment_mode === "serverless" ? "Serverless" : "Server"}</dd></div>
         {config && project.compose_template && <div><dt>Public service</dt><dd>{config.service} · port {config.port}</dd></div>}
       </dl>
-      {config && project.deployment_mode === "serverless" && <label>Idle timeout (seconds)<input type="number" min="1" max="2147483647" required value={config.timeout} onChange={event => setConfig({ ...config, timeout: event.target.value })} /></label>}
-      {config && !project.compose_template && <>
+      </SettingsSection>
+      <SettingsSection id="access-section" title="Access" actions={<a href={"#project/" + project.id + "/settings/domains"}>Manage domains <ArrowRight /></a>}>
+        <div className="sourceField"><label>Application URL<input readOnly value={project.url} /></label><CopyButton text={project.url} label="application URL" /></div>
+      </SettingsSection>
+      {config && !project.compose_template && <SettingsSection id="build-section" title="Build & deploy">
         <label>Root directory<input maxLength="512" spellCheck="false" placeholder="Repository root" value={config.root}
           onChange={event => setConfig({ ...config, root: event.target.value })} />
           <small className="empty">Runix builds only this folder, for example apps/api. Leave blank to build the entire project.</small>
@@ -332,187 +363,32 @@ function Config({ project, variables }) {
           placeholder="packages/shared" value={config.watch} onChange={event => setConfig({ ...config, watch: event.target.value })} />
           <small className="empty">One repository path per line. Changes here also trigger a build.</small>
         </label>}
-      </>}
-      {config && compose && !project.compose_template && <ComposeFields config={config}
-        onChange={(name, value) => setConfig({ ...config, [name]: value })} />}
-      {config && !compose && <BuildCommandFields config={config} mode={project.deployment_mode} disabled={busy}
-        onChange={(name, value) => setConfig({ ...config, [name]: value })} />}
-      {config && project.deployment_mode !== "static" && <ResourceLimitFields compose={compose} config={config} disabled={busy}
-        onChange={(name, value) => setConfig({ ...config, [name]: value })} />}
-      {config && !compose && project.deployment_mode !== "static" && <label>Container port<input className="port" type="number" min="1" max="65535" required value={config.port} onChange={event => setConfig({ ...config, port: event.target.value })} /></label>}
-      {config && project.deployment_mode !== "static" && <label>Health check path
+        {!compose && <BuildCommandFields config={config} mode={project.deployment_mode} disabled={busy}
+          onChange={(name, value) => setConfig({ ...config, [name]: value })} />}
+      </SettingsSection>}
+      {config && project.deployment_mode !== "static" && <SettingsSection id="container-section" title="Container">
+        {project.deployment_mode === "serverless" && <label>Idle timeout (seconds)<input type="number" min="1" max="2147483647" required value={config.timeout} onChange={event => setConfig({ ...config, timeout: event.target.value })} /></label>}
+        {project.compose_template ? <p>Routes to {config.service} on port {config.port}. The template defines service ports.</p> :
+          compose && <ComposeFields config={config} onChange={(name, value) => setConfig({ ...config, [name]: value })} />}
+        {!compose && <label>Container port<input className="port" type="number" min="1" max="65535" required value={config.port} onChange={event => setConfig({ ...config, port: event.target.value })} /></label>}
+      </SettingsSection>}
+    </>}
+    {config && section === "limits" && <SettingsSection title="Resource limits" actions={submit}>
+      <ResourceLimitFields compose={compose} config={config} disabled={busy}
+        onChange={(name, value) => setConfig({ ...config, [name]: value })} />
+    </SettingsSection>}
+    {config && section === "healthcheck" && <SettingsSection title="Healthcheck" actions={submit}>
+      <label>Health check path
         <input placeholder="/health (optional)" pattern="/\S*" value={config.healthCheckPath} onChange={event => setConfig({ ...config, healthCheckPath: event.target.value })} />
         <small className="empty">A new version only receives traffic once this path answers 2xx/3xx. Leave empty to wait until the port accepts connections.</small>
-      </label>}
-    </>}
+      </label>
+    </SettingsSection>}
     {!config && !error && <p>Loading configuration…</p>}
     {error && <p role="alert">{error}</p>}
     {message && <span role="status">{message}</span>}
-    {!variables && <div className="dangerZone">
-      <h3>Delete project</h3>
-      <p className="empty">{compose ? "Deletes all services, named volumes, stored data and deployment history." :
-        "Stops the app, deletes its images, static files and deployment history."} This cannot be undone.</p>
-      <button type="button" className="danger" disabled={busy} onClick={deleteProject}>Delete {project.name}</button>
-    </div>}
+    {!section && config && !project.compose_template && <div className="formActions">{submit}</div>}
   </form>;
 }
-
-const dnsLabels = {
-  ok: "DNS points here",
-  elsewhere: "DNS points to another server",
-  missing: "No DNS record yet",
-  unknown: "DNS not checked (no base domain)",
-};
-
-function Domains({ project }) {
-  const [data, setData] = useState(null);
-  const [hostname, setHostname] = useState("");
-  const [redirectWww, setRedirectWww] = useState(false);
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  async function load() {
-    try { setData(await api("/projects/" + project.id + "/domains")); }
-    catch (err) { setError(err.message); }
-  }
-  useEffect(() => { setData(null); load(); }, [project.id]);
-
-  async function add(event) {
-    event.preventDefault();
-    setBusy(true);
-    setError("");
-    try {
-      await api("/projects/" + project.id + "/domains", "POST", { hostname, redirectWww });
-      setHostname("");
-      await load();
-    } catch (err) { setError(err.message); }
-    finally { setBusy(false); }
-  }
-
-  async function setRedirect(name, enabled) {
-    setBusy(true);
-    setError("");
-    try {
-      await api("/projects/" + project.id + "/domains/" + encodeURIComponent(name), "PATCH", { redirectWww: enabled });
-      await load();
-    } catch (err) { setError(err.message); }
-    finally { setBusy(false); }
-  }
-
-  async function remove(name) {
-    if (!confirm(`Remove ${name}? It stops serving this app straight away.`)) return;
-    setBusy(true);
-    setError("");
-    try {
-      await api("/projects/" + project.id + "/domains/" + encodeURIComponent(name), "DELETE");
-      await load();
-    } catch (err) { setError(err.message); }
-    finally { setBusy(false); }
-  }
-
-  const target = data?.target;
-  return <section className="card editor">
-    <h2>Domains</h2>
-    <dl className="details"><div><dt>App URL</dt><dd>
-      {project.active_deployment_id ? <a href={project.url} target="_blank" rel="noreferrer">{project.url}</a> : <code>{project.url}</code>}
-    </dd></div></dl>
-
-    <h3>Custom domains</h3>
-    {project.server_id && <p className="empty">Routes refresh on {project.server_name} every minute. Use Check server for an immediate refresh.</p>}
-    {!data && !error && <p>Loading domains…</p>}
-    {data && data.domains.length === 0 && <p className="empty">No custom domains yet.</p>}
-    {data?.domains.map(domain => <div className="domainRow" key={domain.hostname}>
-      <div>
-        <a href={(data.target.mode === "lan" ? "http://" : "https://") + domain.hostname + (project.http_port && project.http_port !== 80 ? ":" + project.http_port : "")} target="_blank" rel="noreferrer">{domain.hostname}</a>
-        {domain.verified
-          ? <small className={"dns dns-" + domain.dns.status}>
-              {dnsLabels[domain.dns.status]}{domain.dns.status === "elsewhere" && `: ${domain.dns.addresses.join(", ")}`}
-            </small>
-          : <small className="dns dns-elsewhere">
-              {domain.taken ? "Another project proved ownership of this domain first" : "Waiting for ownership proof: not served yet"}
-            </small>}
-        {domain.verification && !domain.taken && <div className="verifyHelp">
-          <p className="empty">Prove you own this domain: create this record, then check again.</p>
-          <table>
-            <thead><tr><th>Type</th><th>Name</th><th>Value</th></tr></thead>
-            <tbody><tr><td>{domain.verification.type}</td><td><code>{domain.verification.name}</code></td>
-              <td><code>{domain.verification.value}</code></td></tr></tbody>
-          </table>
-          <button type="button" className="quiet" disabled={busy} onClick={load}>Check again</button>
-        </div>}
-        {domain.www && !domain.taken && <label className="logFollow wwwToggle">
-          <input type="checkbox" checked={domain.www.redirect} disabled={busy}
-            onChange={event => setRedirect(domain.hostname, event.target.checked)} />
-          Redirect <code>{domain.www.hostname}</code> here
-        </label>}
-        {domain.www?.redirect && (domain.www.blocked
-          ? <small className="dns dns-elsewhere">{domain.www.hostname} is served as a domain of its own, so it is not redirected</small>
-          : domain.verified && domain.www.dns && <small className={"dns dns-" + domain.www.dns.status}>
-              {domain.www.hostname}: {dnsLabels[domain.www.dns.status]}
-              {domain.www.dns.status === "elsewhere" && `: ${domain.www.dns.addresses.join(", ")}`}
-            </small>)}
-      </div>
-      <button type="button" className="quiet" disabled={busy} onClick={() => remove(domain.hostname)}>Remove</button>
-    </div>)}
-
-    <form className="domainAdd" onSubmit={add}>
-      <label>Add a domain<input required placeholder="app.example.com" value={hostname} disabled={busy}
-        onChange={event => setHostname(event.target.value)} /></label>
-      <button disabled={busy}>Add domain</button>
-    </form>
-    <label className="logFollow wwwToggle"><input type="checkbox" checked={redirectWww} disabled={busy}
-      onChange={event => setRedirectWww(event.target.checked)} />Also redirect the www (or non-www) address to it</label>
-    {error && <p role="alert">{error}</p>}
-
-    {target?.mode === "tunnel" && <div className="dnsHelp">
-      <h3>DNS setup (Cloudflare Tunnel)</h3>
-      <p className="empty">This server is reached through a Cloudflare Tunnel, so the domain must be on Cloudflare,
-        in the same account as the tunnel. In the tunnel's settings (Zero Trust → Networks → Tunnels → Public hostnames),
-        add the domain with the same service as the other hostnames. Cloudflare creates its DNS record; otherwise create it
-        yourself, proxied (orange cloud):</p>
-      {target.cname
-        ? <table>
-            <thead><tr><th>Type</th><th>Name</th><th>Value</th><th>Proxy</th></tr></thead>
-            <tbody><tr><td>CNAME</td><td><code>app</code> or <code>@</code></td><td><code>{target.cname}</code></td><td>Proxied</td></tr></tbody>
-          </table>
-        : <p className="empty">The tunnel is not set up yet: an admin adds it under Settings → Cloudflare Tunnel.</p>}
-      <p className="empty">Redirecting the www address? Add it as a public hostname of the tunnel too.
-        HTTPS is handled by Cloudflare.</p>
-    </div>}
-    {target?.mode === "lan" && <div className="dnsHelp">
-      <h3>DNS setup (local network)</h3>
-      <p className="empty">This server runs in LAN mode: it serves plain HTTP to devices on its network. Point the domain
-        at this machine's local IP address (an <code>A</code> record, or an entry in your router's DNS or a device's
-        hosts file).</p>
-    </div>}
-    {target && target.mode !== "tunnel" && target.mode !== "lan" && <div className="dnsHelp">
-      <h3>DNS setup</h3>
-      <p className="empty">At your domain provider, create one of these records, then wait for DNS to update
-        (usually a few minutes). HTTPS is set up automatically on the first visit.</p>
-      <table>
-        <thead><tr><th>Type</th><th>Name</th><th>Value</th><th>Use for</th></tr></thead>
-        <tbody>
-          {target.addresses.filter(address => !address.includes(":")).map(address =>
-            <tr key={address}><td>A</td><td><code>app</code> or <code>@</code></td><td><code>{address}</code></td><td>Any domain</td></tr>)}
-          {target.addresses.filter(address => address.includes(":")).map(address =>
-            <tr key={address}><td>AAAA</td><td><code>app</code> or <code>@</code></td><td><code>{address}</code></td><td>Any domain (IPv6)</td></tr>)}
-          {target.cname && <tr><td>CNAME</td><td><code>app</code></td><td><code>{target.cname}</code></td><td>Subdomains only, not the root domain</td></tr>}
-        </tbody>
-      </table>
-      <p className="empty">Redirecting the www address? Create the same record for it too
-        (for example <code>www</code> next to <code>@</code>).</p>
-      <p className="empty">Using Cloudflare? Set the record to “DNS only” (grey cloud) until the domain shows “DNS points here”.</p>
-    </div>}
-  </section>;
-}
-
-const configurationSections = [
-  ["", "General"],
-  ["domains", "Domains"],
-  ["environment", "Environment variables"],
-  ["source", "Git source"],
-  ["webhooks", "Webhooks"]
-];
 
 function PreviewSettings({ project, previews, refreshProjects }) {
   const [pending, setPending] = useState(null);
@@ -547,38 +423,49 @@ function PreviewSettings({ project, previews, refreshProjects }) {
 // Adapted from Coolify's application/configuration.blade.php.
 function ProjectConfiguration({ project, section, previews, refreshProjects }) {
   const settingsLink = "#project/" + project.id + "/settings";
+  const admin = useMe()?.admin;
   let content;
   if (section === "domains") {
     content = <Domains project={project} />;
-  } else if (section === "source" && project.compose_template) {
-    content = <section className="card editor"><h2>One-click app</h2>
-      <p>Deploy recreates the <code>{project.compose_template}</code> stack and reuses its named volumes.</p></section>;
   } else if (section === "source") {
-    content = <section className="card editor">
-      <h2>Git source</h2>
-      <dl className="details">
-        <div><dt>Repository</dt><dd>{project.repo_url ? <code>{project.repo_url}</code> :
-          <>None: this project is deployed by uploading a folder with <code>runix deploy</code>. Deploy rebuilds the last upload.</>}</dd></div>
-        <div><dt>Branch</dt><dd><code>{project.branch}</code></dd></div>
-      </dl>
-    </section>;
+    content = <SettingsSection title={project.repo_url ? "Git source" : "Source"} id="source-section">
+      {project.repo_url ? <>
+        <div className="sourceField"><label>Repository<input readOnly value={project.repo_url} /></label>
+          <CopyButton text={project.repo_url} label="repository" /></div>
+        <div className="pair"><label>Branch<input readOnly value={project.branch} /></label>
+          <label>Deployment mode<input readOnly value={project.deployment_mode} /></label></div>
+        <p className="empty">Use <a href={settingsLink}>General</a> to set the build directory and watch paths.
+          {/github\.com[/:]/i.test(project.repo_url) && <> Configure <a href={settingsLink + "/webhooks"}>webhooks</a> to deploy when this branch changes.</>}</p>
+      </> : project.compose_template ? <p>Runix recreates the {project.compose_template} stack and reuses its named volumes.</p> :
+        <><p>Deploy the current folder from your computer. Deploy in the dashboard rebuilds the last upload.</p><CliDeploy /></>}
+    </SettingsSection>;
+  } else if (section === "servers") {
+    content = <SettingsSection title="Primary server" actions={admin && <a className="actionLink" href="#servers">Manage servers</a>}>
+      <div className="actions"><Server /><strong>{project.server_name || "Local server"}</strong></div>
+      <dl className="details"><div><dt>Connection</dt><dd>{project.server_id ? "SSH" : "Local Docker"}</dd></div>
+        <div><dt>Deployment mode</dt><dd>{project.deployment_mode}</dd></div>
+        <div><dt>Application URL</dt><dd>{project.url}</dd></div></dl>
+      <p className="empty">All releases of this project run on this server. Choose another server when you create a new project.</p>
+    </SettingsSection>;
   } else if (section === "webhooks") {
     const endpoint = new URL("/webhooks/github", location.origin).href;
-    content = <section className="card editor">
-      <h2>GitHub webhook</h2>
-      <label>Payload URL<input readOnly value={endpoint} onFocus={event => event.currentTarget.select()} /></label>
-      <p className="empty">The GitHub App sends events here automatically. For a manual webhook, choose JSON and push events, then set the same secret in GitHub and <code>GITHUB_WEBHOOK_SECRET</code> on this Runix instance.</p>
-      <p className="empty">Pushes to <code>{project.branch}</code> deploy automatically when GitHub can reach this URL.</p>
-      {/github\.com[/:]/i.test(project.repo_url) && <PreviewSettings project={project} previews={previews} refreshProjects={refreshProjects} />}
-    </section>;
+    content = <>
+      <SettingsSection title="GitHub webhook" actions={<a className="actionLink" href="#settings/github">GitHub settings</a>}>
+        <div className="sourceField"><label>Payload URL<input readOnly value={endpoint} onFocus={event => event.currentTarget.select()} /></label>
+          <CopyButton text={endpoint} label="payload URL" /></div>
+        <p className="empty">The GitHub App sends events automatically. Enable <a href={settingsLink + "/previews"}>preview deployments</a> for pull requests. Pushes to <code>{project.branch}</code> trigger a deployment when GitHub can reach this URL.</p>
+      </SettingsSection>
+      <SettingsSection title="Manual Git webhooks" collapsible>
+        <ol className="steps"><li>Open Webhooks in your GitHub repository settings and enter the payload URL above.</li>
+          <li>Select <code>application/json</code> and push events.</li>
+          <li>Use the same secret as <code>GITHUB_WEBHOOK_SECRET</code> on this Runix server. Keep SSL verification enabled.</li></ol>
+      </SettingsSection></>;
+  } else if (section === "previews") {
+    content = <SettingsSection title="Preview deployments" actions={<a href={settingsLink + "/webhooks"}>Webhooks <ArrowRight /></a>}><PreviewSettings project={project} previews={previews} refreshProjects={refreshProjects} /></SettingsSection>;
   } else {
-    content = <Config key={section} project={project} variables={section === "environment"} />;
+    content = <Config key={section} project={project} section={section} />;
   }
-  return <div className="configurationLayout">
-    <SectionNav title="Project configuration" base={settingsLink} current={section}
-      sections={configurationSections.filter(([slug]) => !project.compose_template || slug !== "webhooks")} />
-    <div className="configurationContent">{content}</div>
-  </div>;
+  return <div className="configurationContent projectSettings">{content}</div>;
 }
 
 // Adapted from Coolify's application/deployment/index.blade.php.
@@ -590,8 +477,7 @@ function ProjectDeployments({ project, history, rollback, busy }) {
     (status === "all" || deployment.status === status) &&
     (deployment.id.includes(query) || (deployment.commit_sha ?? "manual").includes(query))
   );
-  return <section aria-label="Deployment history">
-    <div className="sectionTitle"><h2>Deployments</h2></div>
+  return <SettingsSection title="Deployments" actions={<span className="total">{matches?.length ?? 0}</span>}>
     <div className="feedFilters">
       <input type="search" aria-label="Search deployments" placeholder="Search by deployment or commit" value={search} onChange={event => setSearch(event.target.value)} />
       <select aria-label="Deployment status" value={status} onChange={event => setStatus(event.target.value)}>
@@ -618,7 +504,7 @@ function ProjectDeployments({ project, history, rollback, busy }) {
         </div>
       </div>)}
     </div> : <p className="card empty">{history === null ? "Loading deployments…" : history.length ? "No deployments match these filters." : "No deployments yet."}</p>}
-  </section>;
+  </SettingsSection>;
 }
 
 function Project({ project, page, detail, refreshProjects, previews }) {
@@ -685,9 +571,10 @@ function Project({ project, page, detail, refreshProjects, previews }) {
   }
 
   const projectLink = "#project/" + project.id;
+  const section = currentProjectPage(projectPages(project), [projectLink.slice(1), page, detail].filter(Boolean).join("/"));
   const isLive = Boolean(project.active_deployment_id) || logStatus?.status === "live" || history?.some(deployment => deployment.status === "live");
   return <>
-    <a className="backLink" href="#overview"><ArrowLeft /> Projects</a>
+    <div className="projectHeading">
     <div className="projectTitle resourceTitle">
       <div className="resourceIdentity">
         <ProjectMark id={project.id} /><h1>{project.name}</h1>
@@ -696,22 +583,16 @@ function Project({ project, page, detail, refreshProjects, previews }) {
       </div>
       <div className="resourceActions">
         {isLive && <a className="quiet actionLink" href={project.url} target="_blank" rel="noreferrer">Open app ↗</a>}
-        {project.preview_number ? <a className="quiet actionLink" href={"#project/" + project.preview_parent_id + "/settings/webhooks"}>Parent project</a> :
+        {project.preview_number ? <a className="quiet actionLink" href={"#project/" + project.preview_parent_id + "/settings/previews"}>Parent project</a> :
           project.role !== "viewer" && <button onClick={deploy} disabled={busy}><Rocket />{busy ? "Queuing…" : "Deploy"}</button>}
       </div>
     </div>
     <p className="resourceSource">{project.compose_template ? "One-click app · " + project.compose_template : project.repo_url ? <>{project.repo_url.replace(/^https:\/\/github\.com\//, "")} <span aria-hidden="true">·</span> <code>{project.branch}</code></> :
       <>Uploaded folder <span aria-hidden="true">·</span> <code>runix deploy</code></>}</p>
-    <div className="tabs">
-      {configurable && <a className={!deploymentsPage && page !== "metrics" ? "current" : ""} href={projectLink + "/settings"}><Settings2 />Configuration</a>}
-      <a className={deploymentsPage ? "current" : ""} href={projectLink + "/deployments"}><Activity />Deployments</a>
-      <a className={page === "metrics" ? "current" : ""} href={projectLink + "/metrics"}><ChartNoAxesCombined />Metrics</a>
     </div>
     {error && <p role="alert">{error}</p>}
-    {configurable && isLive && !project.server_id && !deploymentsPage && page !== "metrics" && !detail &&
-      <QuickLink project={project} />}
-    {page === "metrics" ? <Metrics projectId={project.id} /> : id ? <>
-      <a className="backLink" href={projectLink + "/deployments"}>← Deployments</a>
+    {page === "metrics" ? <Metrics key={project.id} projectId={project.id} /> : id ? <>
+      <SettingsSection title={"Deployment " + id.slice(0, 8)} actions={<a href={projectLink + "/deployments"}><ArrowLeft /> All deployments</a>}>
       <div className="tabs" aria-label="Deployment logs">
         <button className={runtimeId !== id ? "current" : ""} onClick={() => setRuntimeId(null)}>Build logs</button>
         {project.deployment_mode !== "static" && <button className={runtimeId === id ? "current" : ""}
@@ -719,8 +600,10 @@ function Project({ project, page, detail, refreshProjects, previews }) {
       </div>
       {runtimeId === id ? <RuntimeLogs key={id} deploymentId={id} available={logStatus?.has_container} stack={logStatus?.stack} /> :
         <BuildLogs key={id} deploymentId={id} logs={logStatus} />}
+      </SettingsSection>
     </> : deploymentsPage ? <ProjectDeployments project={project} history={history} rollback={rollback} busy={busy} /> :
-      <ProjectConfiguration project={project} previews={previews} refreshProjects={refreshProjects} section={detail || ""} />}
+      <><ProjectConfiguration project={project} previews={previews} refreshProjects={refreshProjects} section={section.path.split("/")[3] || ""} />
+        {isLive && !project.server_id && section.path.endsWith("/settings") && <QuickLink project={project} />}</>}
   </>;
 }
 
@@ -860,22 +743,28 @@ function DeploymentFeed({ deployments, error, limit }) {
 function DeploymentList({ deployments, error }) {
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("");
-  const visible = deployments?.filter(d => (!status || d.status === status) &&
+  const results = deployments?.filter(d =>
     (d.project_name + " " + (d.commit_sha || "Manual")).toLowerCase().includes(search.trim().toLowerCase()));
+  const visible = results?.filter(d => !status || d.status === status);
   return <>
-    <div className="workspaceTitle"><h1>Deployments</h1></div>
-    <div className="feedFilters">
+    <PageHeader title="Deployments" description="Track builds and open a deployment to inspect its logs.">
+      <a href="#overview" className="actionLink">View projects <ArrowRight /></a>
+    </PageHeader>
+    <SettingsSection title="Deployment history" actions={<span className="total">{visible?.length}</span>}>
+    {!!deployments?.length && <div className="statusOptions" role="group" aria-label="Filter deployment status">
+      {["All", "Building", "Queued", "Live", "Failed", "Sleeping", "Cancelled"].map(label => {
+        const value = label === "All" ? "" : label.toLowerCase();
+        const count = value ? results.filter(d => d.status === value).length : results.length;
+        return (count > 0 || !value || status === value) && <button key={label} aria-pressed={status === value}
+          onClick={() => setStatus(value)}>{label}<span>{count}</span></button>;
+      })}
       <input type="search" placeholder="Search by project or commit…" aria-label="Search deployments" value={search} onChange={e => setSearch(e.target.value)} />
-      <select value={status} aria-label="Filter deployment status" onChange={e => setStatus(e.target.value)}>
-        <option value="">All statuses</option>
-        {["Live", "Building", "Queued", "Failed", "Sleeping", "Cancelled"].map(label =>
-          <option key={label} value={label.toLowerCase()}>{label}</option>)}
-      </select>
-    </div>
+    </div>}
     {!error && visible?.length === 0 && deployments.length > 0 ?
       <div className="emptyPanel"><Activity /><h2>No matching deployments</h2>
         <button className="quiet" onClick={() => { setSearch(""); setStatus(""); }}>Clear filters</button></div> :
       <DeploymentFeed deployments={visible} error={error} />}
+    </SettingsSection>
   </>;
 }
 
@@ -909,10 +798,9 @@ function Workspace({ projects, deploymentsOnly, canCreate, scope }) {
 
   return <>
     <Catalog key={scope} projects={projects} deployments={visible} cutoff={cutoff} error={error} canCreate={canCreate} Status={DeploymentStatus} />
-    {Boolean(visible?.length || error || projects.length) && <section className="workspaceDeployments" aria-labelledby="deployments-heading">
-      <div className="sectionTitle"><h2 id="deployments-heading">Recent deployments</h2><a href="#deployments">View all <ArrowRight /></a></div>
+    {Boolean(visible?.length || error || projects.length) && <SettingsSection title="Recent deployments" actions={<a href="#deployments">View all <ArrowRight /></a>}>
       <DeploymentFeed deployments={visible} error={error} limit={5} />
-    </section>}
+    </SettingsSection>}
   </>;
 }
 
@@ -932,13 +820,20 @@ function settingsPages(admin) {
 }
 
 function SettingsPage({ section, pages }) {
-  const [current, , , Page] = pages.find(([slug]) => section === slug) || pages[0];
+  const [current, title, , Page] = pages.find(([slug]) => section === slug) || pages[0];
+  const descriptions = {
+    account: "View your account details and update your password.",
+    keys: "Manage access for the Runix CLI and automated deployments.",
+    github: "Connect a GitHub App to import repositories and deploy on push.",
+    network: "Choose how visitors reach this server and its apps.",
+    hosting: "Check Docker, server power and the public links for each app.",
+    users: "Control registration and administrator access on this server.",
+    cloudflare: "Route traffic through Cloudflare without opening ports on your server.",
+    tailscale: "Publish an app or dashboard using a Tailscale address.",
+  };
   return <>
-    <div className="workspaceTitle"><h1>Settings</h1></div>
-    <div className="configurationLayout">
-      <SectionNav title="Settings" base="#settings" current={current} sections={pages} />
-      <div className="configurationContent"><Page /></div>
-    </div>
+    <PageHeader title={title} description={descriptions[current]} />
+    <div className="configurationContent"><Page /></div>
   </>;
 }
 
@@ -991,11 +886,11 @@ function Dashboard() {
   const databases = route === "databases";
   const databaseId = route.startsWith("database/") ? id : null;
   return <>
-    <Navigation pages={pages} projects={projects ?? []} {...{ project, teams, scope, openTeam, route, nextTheme }}
-      changeTheme={() => setTheme(nextTheme)} sections={configurationSections} />
+    <Navigation databaseSections={databaseSections} pages={pages} projects={projects ?? []} {...{ project, teams, scope, openTeam, route, nextTheme }}
+      changeTheme={() => setTheme(nextTheme)} />
     <main><GithubReturn />{!(admin && settings && id === "hosting") && <PowerWarning />}{error && <p role="alert">{error} <button onClick={load}>Retry</button></p>}
       {route === "welcome" && admin ? <NetworkSettings wizard /> : route === "teams" ? <Teams teams={teams} projects={projects ?? []} reload={load} scope={scope} openTeam={openTeam} /> :
-        servers ? <Servers /> : databases ? <DatabaseList projects={projects ?? []} /> : databaseId ? <DatabaseDetail key={databaseId} id={databaseId} projects={projects ?? []} /> :
+        servers ? <Servers projects={projects ?? []} /> : databases ? <DatabaseList /> : databaseId ? <DatabaseDetail section={page} key={databaseId} id={databaseId} projects={projects ?? []} /> :
         settings ? <SettingsPage pages={pages} section={id} /> : creating ? <CreateProject teams={teams} scope={scope} onCancel={() => { location.hash = "overview"; }} onCreate={async p => {
           await load();
           setSelected(p.team_id ?? "personal");

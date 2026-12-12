@@ -1,3 +1,4 @@
+import { SettingsSection } from "./coolify/settings.jsx";
 import React, { useEffect, useState } from "react";
 import { api, useMe } from "./auth.jsx";
 
@@ -48,10 +49,7 @@ export function TunnelSettings() {
   };
 
   const tunnel = data?.tunnel;
-  return <section className="card editor">
-    <h2>Cloudflare Tunnel</h2>
-    <p className="empty">Public HTTPS URLs for a machine with no public IP address, such as a laptop or a home server
-      behind a router. No ports need to be opened. Traffic goes through Cloudflare, which also handles HTTPS.</p>
+  return <><SettingsSection title="Connection">
     {error && <p role="alert">{error}</p>}
     {data && data.mode !== "tunnel" && <p className="empty">This server runs in <strong>{data.mode}</strong> mode,
       so app links still use {data.mode === "lan" ? "plain HTTP" : "this server's own certificates"}. If the tunnel is how
@@ -69,8 +67,8 @@ export function TunnelSettings() {
       </div>
     </>}
 
-    {data && <div className="dnsHelp">
-      <h3>{tunnel ? "Public hostnames" : "Set up"}</h3>
+  </SettingsSection>
+    {data && <SettingsSection title={tunnel ? "Public hostnames" : "Set up"}>
       <ol className="steps">
         {!tunnel && <li>In Cloudflare, open Zero Trust → Networks → Tunnels and create a tunnel (type cloudflared).
           Copy the token from the install command it shows.</li>}
@@ -85,13 +83,12 @@ export function TunnelSettings() {
         <li>Paste the token only in this dashboard. If you shared it in a chat or log, rotate it in Cloudflare
           and enter the new token here.</li>
       </ol>
-    </div>}
-
-    {data && <form className="domainAdd" onSubmit={save}>
+    <form className="domainAdd" onSubmit={save}>
       <label>{tunnel ? "Rotate token · paste the new token from Cloudflare" : "Tunnel token"}
         <input required type="password" autoComplete="off" placeholder="eyJhIjoi…" value={token} disabled={busy}
           onChange={event => setToken(event.target.value)} /></label>
       <button disabled={busy}>{busy ? "Starting…" : tunnel ? "Replace token" : "Connect"}</button>
-    </form>}
-  </section>;
+    </form>
+    </SettingsSection>}
+  </>;
 }

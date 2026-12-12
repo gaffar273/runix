@@ -1,3 +1,4 @@
+import { SettingsSection } from "./coolify/settings.jsx";
 import React, { useEffect, useState } from "react";
 import { api, useMe } from "./auth.jsx";
 
@@ -79,11 +80,8 @@ export function FunnelSettings() {
     .filter(choice => !published.has(choice.id));
   const suggested = choices.find(choice => choice.id === target)?.slug ?? "";
 
-  return <section className="card editor">
-    <h2>Tailscale Funnel</h2>
-    <p className="empty">Another way to get public HTTPS URLs without a public IP address. Each published app gets its own
-      address, <code>https://&lt;name&gt;.&lt;your-tailnet&gt;.ts.net</code>, because Funnel gives every device a single name.
-      Custom domains do not work through Funnel; use Cloudflare Tunnel for those.</p>
+  return <><SettingsSection title="Public addresses">
+    <p className="empty">Each app gets its own <code>https://&lt;name&gt;.&lt;your-tailnet&gt;.ts.net</code> address. For custom domains use <a href="#settings/cloudflare">Cloudflare Tunnel</a>.</p>
     {error && <p role="alert">{error}</p>}
 
     {data?.configured && <>
@@ -116,8 +114,8 @@ export function FunnelSettings() {
       </div>
     </>}
 
-    {data && <div className="dnsHelp">
-      <h3>{data.configured ? "Tailnet setup" : "Set up"}</h3>
+  </SettingsSection>
+    {data && <SettingsSection title={data.configured ? "Tailnet setup" : "Set up"}>
       <ol className="steps">
         <li>In the Tailscale admin console, under <em>DNS</em>, turn on MagicDNS and HTTPS certificates.</li>
         <li>In <em>Access controls</em>, allow Funnel for the devices Runix adds and let admins own their tag:
@@ -126,13 +124,12 @@ export function FunnelSettings() {
           and (so devices stay) not ephemeral. Each published app joins with it as a separate device.</li>
         {!data.configured && <li>Paste the key here, then choose what to publish.</li>}
       </ol>
-    </div>}
-
-    {data && <form className="domainAdd" onSubmit={saveKey}>
+    <form className="domainAdd" onSubmit={saveKey}>
       <label>{data.configured ? "Replace the auth key" : "Auth key"}
         <input required type="password" autoComplete="off" placeholder="tskey-auth-…" value={authKey} disabled={busy}
           onChange={event => setAuthKey(event.target.value)} /></label>
       <button disabled={busy}>{busy ? "Saving…" : data.configured ? "Replace" : "Save"}</button>
-    </form>}
-  </section>;
+    </form>
+    </SettingsSection>}
+  </>;
 }

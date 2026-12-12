@@ -1,3 +1,4 @@
+import { SettingsSection } from "./coolify/settings.jsx";
 import React, { useEffect, useState } from "react";
 import { api } from "./auth.jsx";
 
@@ -102,25 +103,24 @@ export function GithubSettings() {
     finally { setBusy(false); }
   }
 
-  if (error) return <section className="card editor"><h2>GitHub</h2><p role="alert">{error}</p></section>;
-  if (!data) return <section className="card editor"><h2>GitHub</h2><p className="empty">Loading…</p></section>;
-  if (!data.app && !data.canManageApp) return <section className="card editor"><h2>GitHub</h2>
+  if (error) return <SettingsSection title="GitHub"><p role="alert">{error}</p></SettingsSection>;
+  if (!data) return <SettingsSection title="GitHub"><p className="empty">Loading…</p></SettingsSection>;
+  if (!data.app && !data.canManageApp) return <SettingsSection title="GitHub">
     <p className="empty">GitHub is not set up on this server yet. Ask an admin to create the Runix GitHub App under
       Settings → GitHub. Until then, public repositories deploy from their URL, and <code>runix deploy</code> works for any folder.</p>
-  </section>;
-  if (!data.app) return <form className="card editor" onSubmit={createApp}>
-    <h2>GitHub</h2>
+  </SettingsSection>;
+  if (!data.app) return <form onSubmit={createApp}>
+    <SettingsSection title="Connect a GitHub App">
     <p className="empty">Create a GitHub App for this Runix server. It lets you pick repositories from a list, deploy
       private ones, and deploy on every push. Pull request write access lets Runix post preview links. GitHub asks you to confirm, then you choose
       which repositories Runix may read.</p>
     <label>Organization <small className="empty">(optional: leave empty to create the app on your personal account)</small>
       <input name="org" placeholder="my-company" pattern="[A-Za-z0-9-]+" /></label>
     <button>Create GitHub App</button>
-  </form>;
+  </SettingsSection></form>;
 
   const { app, installations } = data;
-  return <section className="card editor">
-    <div className="sectionTitle"><h2>GitHub</h2><a href={app.htmlUrl} target="_blank" rel="noreferrer">{app.name} ↗</a></div>
+  return <SettingsSection title={<>GitHub</>} actions={<><a href={app.htmlUrl} target="_blank" rel="noreferrer">{app.name} ↗</a></>}>
     {installations.length ? <div className="repoList">
       {installations.map(item => <div className="repoRow" key={item.id}>
         <div><strong>{item.account_login}</strong> <small className="empty">{item.account_type}</small></div>
@@ -144,7 +144,7 @@ export function GithubSettings() {
         onClick={() => confirm("Disconnect the GitHub App? Private repositories stop deploying.") && run(() => api("/github/app", "DELETE"))}>
         Disconnect</button>
     </details>}
-  </section>;
+  </SettingsSection>;
 }
 
 /** Lists repositories from connected GitHub accounts; picking one fills in the new-project form. */

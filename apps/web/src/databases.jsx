@@ -1,4 +1,6 @@
-import { Database, HardDrive, Plus } from "lucide-react";
+import { SettingsSection } from "./coolify/settings.jsx";
+import { PageHeader, ResourceDialog } from "./resources.jsx";
+import { ArrowUpRight, Database, HardDrive, Link2, Network, Plus, Settings2, ShieldCheck } from "lucide-react";
 import React, { useEffect, useState } from "react";
 import { api, useMe } from "./auth.jsx";
 import { copyTextToClipboard } from "./coolify/clipboard.js";
@@ -48,11 +50,25 @@ function Secret({ value, label }) {
 // ---------------------------------------------------------------------------------------------
 // List and create
 
+const descriptions = {
+  postgres: "Relational data and complex queries",
+  mysql: "SQL for web applications",
+  mariadb: "MySQL-compatible applications",
+  redis: "In-memory caches and queues",
+  mongodb: "Flexible document storage",
+};
+
+function EngineIcon({ engine }) {
+  return engineLabels[engine] ? <img className="engineIcon" src={"/engines/" + engine + ".svg"} alt="" /> : <Database />;
+}
+
 export function DatabaseList() {
   const [adding, setAdding] = useState(false);
   const [databases, setDatabases] = useState(null);
   const [engines, setEngines] = useState([]);
   const [form, setForm] = useState({ name: "", engine: "postgres", version: "", memoryLimitMb: 512 });
+  const [filter, setFilter] = useState("");
+  const [createError, setCreateError] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -71,41 +87,60 @@ export function DatabaseList() {
   }, [databases]);
 
   const engine = engines.find(item => item.id === form.engine);
+  const matches = databases?.filter(db =>
+    (db.name + " " + engineLabels[db.engine]).toLowerCase().includes(filter.trim().toLowerCase()));
+  function open(engine) {
+    setForm({ engine, name: "", version: "", memoryLimitMb: 512 });
+    setCreateError("");
+    setAdding(true);
+  }
   async function create(event) {
     event.preventDefault();
     setBusy(true);
-    setError("");
+    setCreateError("");
     try {
       const created = await api("/databases", "POST", { name: form.name, engine: form.engine,
         ...(form.version && { version: form.version }), memoryLimitMb: Number(form.memoryLimitMb) });
       location.hash = "database/" + created.id;
-    } catch (err) { setError(err.message); }
+    } catch (err) { setCreateError(err.message); }
     finally { setBusy(false); }
   }
 
   return <>
-    <div className="projectTitle workspaceTitle"><h1>Databases</h1>
-      {!adding && <button onClick={() => setAdding(true)}><Plus />New database</button>}</div>
-    {error && !adding && <p role="alert">{error}</p>}
+    <PageHeader title="Databases" description="Create private databases, link them to apps and manage backups.">
+      <button disabled={!engines.length} onClick={() => open(engines[0].id)}><Plus />New database</button>
+    </PageHeader>
+    {error && <p role="alert">{error}</p>}
     <section className="projectCatalog">
       {!databases && !error && <p className="card empty">Loading databases…</p>}
-      {databases?.length === 0 && !adding && <div className="emptyPanel"><Database /><h2>No databases yet</h2>
-        <p>New databases start private. Link one to a project to share its connection URL.</p></div>}
-      {databases?.length > 0 && <div className="deploymentGroup">
+      {databases?.length === 0 && <SettingsSection title="Choose a database engine" actions={<span className="privateHint"><ShieldCheck />Private by default</span>}>
+        <div className="engineGrid">{engines.map(item =>
+          <button className="quiet engineCard" key={item.id} onClick={() => open(item.id)}>
+            <EngineIcon engine={item.id} /><strong>{item.label}</strong><ArrowUpRight />
+            <small>{descriptions[item.id]}</small>
+            <span>{item.versions.join("  ·  ")}</span>
+          </button>)}</div>
+      </SettingsSection>}
+      {databases?.length > 0 && <SettingsSection title={<>Instances <span className="total">{databases.length}</span></>}>
+          <input className="findProject" type="search" placeholder="Search by name or engine…" aria-label="Search databases"
+            value={filter} onChange={e => setFilter(e.target.value)} />
+        {!matches.length ? <div className="card sectionTitle">No matching databases
+          <button className="quiet" onClick={() => setFilter("")}>Clear search</button></div> :
+        <div className="deploymentGroup">
         <div className="eventColumns"><span>Database</span><span>Engine</span><span>Status</span><span>Last backup</span></div>
-        {databases.map(database => <a key={database.id} className="deploymentEvent" href={"#database/" + database.id}>
-          <strong className="eventProject"><Database />{database.name}{database.public && <small className="badge">public :{database.public_port}</small>}</strong>
+        {matches.map(database => <a key={database.id} className="deploymentEvent" href={"#database/" + database.id}>
+          <strong className="eventProject"><EngineIcon engine={database.engine} />{database.name}{database.public && <small className="badge">public :{database.public_port}</small>}</strong>
           <small className="eventSource">{engineLabels[database.engine]} {database.version}{database.links ? ` · ${database.links} linked` : ""}</small>
           <DatabaseStatus status={database.status} state={database.state} />
           <small>{database.last_backup
             ? <>{database.last_backup.status === "failed" ? "Failed" : database.last_backup.status === "succeeded" ? when(database.last_backup.finished_at) : "In progress"}</>
             : database.backup_interval_hours ? "Scheduled" : "None"}</small>
         </a>)}
-      </div>}
+      </div>}</SettingsSection>}
     </section>
 
-    {adding && <form className="card editor" onSubmit={create}>
-      <h2><Database /> New database</h2>
+    {adding && <ResourceDialog title="New database" busy={busy} onClose={() => setAdding(false)}>
+      <form className="editor" onSubmit={create}>
       <div className="pair">
         <label>Name<input required maxLength="63" pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?" placeholder="shop-db" value={form.name}
           onChange={event => setForm({ ...form, name: event.target.value.toLowerCase() })} /></label>
@@ -120,12 +155,11 @@ export function DatabaseList() {
         <label>Memory (MB)<input type="number" min="128" max="16384" required value={form.memoryLimitMb}
           onChange={event => setForm({ ...form, memoryLimitMb: event.target.value })} /></label>
       </div>
-      <p className="empty">Its data lives in a Docker volume that survives restarts and upgrades of the container. It gets a random
-        password and no public port; link it to a project to hand the app its connection URL.</p>
-      {error && <p role="alert">{error}</p>}
-      <div className="actions"><button disabled={busy || !engines.length}>{busy ? "Creating…" : "Create database"}</button>
-        <button type="button" className="quiet" disabled={busy} onClick={() => { setError(""); setAdding(false); }}>Cancel</button></div>
-    </form>}
+      <p className="empty">Runix generates a password and stores data on a persistent Docker volume. Link a project after creation to give it the connection URL.</p>
+      {createError && <p role="alert">{createError}</p>}
+      <div className="actions"><button disabled={busy || !engine}>{busy ? "Creating…" : "Create database"}</button>
+        <button type="button" className="quiet" disabled={busy} onClick={() => setAdding(false)}>Cancel</button></div>
+    </form></ResourceDialog>}
 
     <BackupDestinations />
   </>;
@@ -137,6 +171,7 @@ export function DatabaseList() {
 function BackupDestinations() {
   const user = useMe();
   const [destinations, setDestinations] = useState(null);
+  const [adding, setAdding] = useState(false);
   const [kind, setKind] = useState("local");
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -163,13 +198,13 @@ function BackupDestinations() {
     const data = Object.fromEntries(new FormData(form));
     run(async () => {
       await api("/backup-destinations", "POST", { ...data, kind, forcePathStyle: data.forcePathStyle === "on" });
-      form.reset();
+      setAdding(false);
     }, "Destination added. Use Test to check it.");
   }
 
-  return <section className="card editor">
-    <h2><HardDrive /> Backup destinations</h2>
-    {destinations?.length === 0 && <p className="empty">No destinations yet.</p>}
+  return <SettingsSection title={<><HardDrive /> Backup destinations <span className="total">{destinations?.length}</span></>} actions={<button className="quiet" disabled={busy} onClick={() => { setKind("local"); setMessage(""); setError(""); setAdding(true); }}>
+        <Plus />Add destination</button>}>
+    <p className="empty">Save backups to a folder on this server or to S3-compatible storage.</p>
     {destinations?.map(destination => <div className="domainRow" key={destination.id}>
       <div>
         <strong>{destination.name}</strong>{" "}
@@ -187,11 +222,11 @@ function BackupDestinations() {
         }}>Remove</button>
       </div>
     </div>)}
-    {error && <p role="alert">{error}</p>}
+    {error && !adding && <p role="alert">{error}</p>}
     {message && <span role="status">{message}</span>}
 
-    <form className="editor nested" onSubmit={add}>
-      <h3>Add a destination</h3>
+    {adding && <ResourceDialog title="Add a destination" busy={busy} onClose={() => { setAdding(false); setError(""); }}>
+      <form className="editor" onSubmit={add}>
       <div className="pair">
         <label>Name<input name="name" required maxLength="100" placeholder={kind === "local" ? "Local backups" : "Offsite (S3)"} /></label>
         <label>Type<select value={kind} onChange={event => setKind(event.target.value)}>
@@ -218,15 +253,22 @@ function BackupDestinations() {
         </div>
         <label className="logFollow"><input type="checkbox" name="forcePathStyle" defaultChecked />Path-style URLs (MinIO and most self-hosted storage)</label>
       </>}
-      <div className="actions"><button disabled={busy}>Add destination</button></div>
-    </form>
-  </section>;
+      {error && <p role="alert">{error}</p>}
+      <div className="actions"><button disabled={busy}>Add destination</button>
+        <button type="button" disabled={busy} className="quiet" onClick={() => { setAdding(false); setError(""); }}>Cancel</button></div>
+    </form></ResourceDialog>}
+  </SettingsSection>;
 }
 
 // ---------------------------------------------------------------------------------------------
 // One database
 
-export function DatabaseDetail({ id, projects }) {
+export const databaseSections = [
+  ["", "Connection", Database], ["projects", "Linked projects", Link2], ["backups", "Backups", HardDrive],
+  ["access", "Public access", Network], ["maintenance", "Maintenance", Settings2],
+];
+
+export function DatabaseDetail({ id, projects, section }) {
   const [data, setData] = useState(null);
   const [destinations, setDestinations] = useState([]);
   const [siblings, setSiblings] = useState([]);
@@ -234,6 +276,7 @@ export function DatabaseDetail({ id, projects }) {
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [restoring, setRestoring] = useState(null);
+  useEffect(() => { setRestoring(null); setMessage(""); }, [section]);
 
   async function load() {
     try { setData(await api("/databases/" + id)); }
@@ -263,13 +306,14 @@ export function DatabaseDetail({ id, projects }) {
   }
 
   if (!data) return error ? <p role="alert">{error}</p> : <p>Loading database…</p>;
+  const current = databaseSections.find(([slug]) => slug === section)?.[0] ?? "";
   const linkedIds = new Set(data.links.map(link => link.project_id));
   const linkable = projects.filter(project => ["owner", "admin"].includes(project.role) &&
     !project.preview_number && !project.server_id && !linkedIds.has(project.id));
   return <>
     <div className="projectTitle resourceTitle">
       <div className="resourceIdentity">
-        <Database /><h1>{data.name}</h1>
+        <EngineIcon engine={data.engine} /><h1>{data.name}</h1>
         <DatabaseStatus status={data.status} state={data.state} />
       </div>
     </div>
@@ -280,21 +324,24 @@ export function DatabaseDetail({ id, projects }) {
     {error && <p role="alert">{error}</p>}
     {message && <p role="status">{message}</p>}
 
-    <section className="card editor">
-      <h2>Connection</h2>
+    <div className="configurationContent">
+    {current === "" && <><SettingsSection title="Connection">
       <dl className="details">
         <div><dt>Host (apps on this server)</dt><dd><code>{data.containerName}</code> port <code>{data.port}</code></dd></div>
         {data.engine !== "redis" && <div><dt>Database</dt><dd><code>{data.dbName}</code></dd></div>}
         <div><dt>User</dt><dd><code>{data.username}</code></dd></div>
+      </dl>
+    </SettingsSection>
+    <SettingsSection title="Credentials">
+      <dl className="details">
         <div><dt>Password</dt><dd><Secret value={data.password} label="password" /></dd></div>
         <div><dt>Connection URL</dt><dd><Secret value={data.internalUrl} label="connection URL" /></dd></div>
         {data.publicUrl && <div><dt>From outside</dt><dd><Secret value={data.publicUrl} label="public connection URL" /></dd></div>}
       </dl>
-      <p className="empty">Apps get this URL through a link (below), so there is nothing to copy into their variables.</p>
-    </section>
+      <p className="empty"><a href={"#database/" + id + "/projects"}>Link a project</a> to pass the connection URL to your app automatically.</p>
+    </SettingsSection></>}
 
-    <section className="card editor">
-      <h2>Linked projects</h2>
+    {current === "projects" && <SettingsSection title="Linked projects">
       {data.links.length === 0 && <p className="empty">Not linked to any project yet.</p>}
       {data.links.map(link => <div className="domainRow" key={link.project_id}>
         <div><span><a href={"#project/" + link.project_id + "/settings/environment"}>{link.project_name}</a> reads <code>{link.env_var}</code></span></div>
@@ -304,7 +351,7 @@ export function DatabaseDetail({ id, projects }) {
           }
         }}>Unlink</button>
       </div>)}
-      <form className="domainAdd" onSubmit={event => {
+      {linkable.length > 0 ? <form className="domainAdd" onSubmit={event => {
         event.preventDefault();
         const form = new FormData(event.currentTarget);
         run(() => api(`/databases/${id}/links`, "POST", { projectId: form.get("projectId"), envVar: form.get("envVar") || undefined }),
@@ -314,14 +361,13 @@ export function DatabaseDetail({ id, projects }) {
           {linkable.map(project => <option key={project.id} value={project.id}>{project.name}{project.team_name && " · " + project.team_name}</option>)}
         </select></label>
         <label>Variable<input name="envVar" pattern="[A-Za-z_][A-Za-z0-9_]*" placeholder={data.defaultEnvVar} /></label>
-        <button disabled={busy || !linkable.length}>Link</button>
-      </form>
+        <button disabled={busy}>Link</button>
+      </form> : <p className="empty">No other local projects available. <a href="#new">Create a project</a></p>}
       <p className="empty">The app reads its connection URL from <code>{data.defaultEnvVar}</code> unless you choose another name.
         You can link local projects you manage. Anyone who can deploy code there can use the database credentials.</p>
-    </section>
+    </SettingsSection>}
 
-    <section className="card editor">
-      <h2>Public access</h2>
+    {current === "access" && <SettingsSection title="Public access">
       <p className="empty">{data.public
         ? <>Reachable from outside on port <code>{data.publicPort}</code> of this machine ({data.publicHost}). Anyone who can reach the port can try the password.</>
         : <>Private: only apps on this server can connect. Turn on a public port to use a desktop client or connect from another machine.</>}
@@ -337,15 +383,14 @@ export function DatabaseDetail({ id, projects }) {
         {data.public && <button type="button" className="quiet" disabled={busy}
           onClick={() => run(() => api("/databases/" + id, "PATCH", { public: false }), "Private again: the public port is closed.")}>Make private</button>}
       </form>
-    </section>
+    </SettingsSection>}
 
-    <Backups data={data} destinations={destinations} busy={busy} run={run} onRestore={setRestoring} />
+    {current === "backups" && <Backups data={data} destinations={destinations} busy={busy} run={run} onRestore={setRestoring} />}
 
     {restoring && <RestoreDialog backup={restoring} source={data} databases={siblings} onClose={() => setRestoring(null)}
-      onDone={target => { setRestoring(null); setMessage(`Restore into ${target.name} queued.`); if (target.id === id) load(); else location.hash = "database/" + target.id; }} />}
+      onDone={target => { setRestoring(null); setMessage(`Restore into ${target.name} queued.`); if (target.id === id) load(); else location.hash = "database/" + target.id + "/backups"; }} />}
 
-    {data.restores.length > 0 && <section className="card editor">
-      <h2>Restores into this database</h2>
+    {current === "backups" && data.restores.length > 0 && <SettingsSection title="Restores into this database">
       <table className="jobs">
         <thead><tr><th>Started</th><th>From backup</th><th>Status</th></tr></thead>
         <tbody>{data.restores.map(restore => <tr key={restore.id}>
@@ -354,19 +399,20 @@ export function DatabaseDetail({ id, projects }) {
           <td><JobStatus status={restore.status} />{restore.error_message && <pre className="jobError">{restore.error_message}</pre>}</td>
         </tr>)}</tbody>
       </table>
-    </section>}
+    </SettingsSection>}
 
-    <section className="card editor dangerZone">
-      <h3>Restart</h3>
+    {current === "maintenance" && <><SettingsSection title="Restart">
       <p className="empty">Recreates the container on the same volume: the data stays.</p>
       <button type="button" className="quiet" disabled={busy} onClick={() => run(() => api(`/databases/${id}/restart`, "POST"), "Restarted.")}>Restart database</button>
-      <h3>Delete database</h3>
+      </SettingsSection>
+      <SettingsSection title="Danger zone">
       <p className="empty">Removes the container and its volume with all data, and unlinks it from every project. Backup files stay in their destinations.</p>
       <button type="button" className="danger" disabled={busy} onClick={() => {
         if (prompt(`Type "${data.name}" to delete this database and all its data.`) !== data.name) return;
         run(async () => { await api("/databases/" + id, "DELETE"); location.hash = "databases"; });
       }}>Delete {data.name}</button>
-    </section>
+    </SettingsSection></>}
+    </div>
   </>;
 }
 
@@ -378,11 +424,9 @@ function Backups({ data, destinations, busy, run, onRestore }) {
     setSchedule({ destinationId: data.backup.destinationId ?? "", intervalHours: data.backup.intervalHours, keep: data.backup.keep });
   }, [data.backup.destinationId, data.backup.intervalHours, data.backup.keep]);
 
-  return <section className="card editor">
-    <div className="sectionTitle"><h2>Backups</h2>
-      <button type="button" disabled={busy || !schedule.destinationId} title={schedule.destinationId ? undefined : "Choose a destination first"}
+  return <><SettingsSection title="Backup schedule" actions={<><button type="button" disabled={busy || !schedule.destinationId} title={schedule.destinationId ? undefined : "Choose a destination first"}
         onClick={() => run(() => api(`/databases/${data.id}/backups`, "POST", { destinationId: schedule.destinationId }), "Backup queued.")}>Back up now</button>
-    </div>
+    </>}>
     {!destinations.length && <p className="empty">Add a backup destination on the <a href="#databases">Databases</a> page first.</p>}
     <form className="editor" onSubmit={event => {
       event.preventDefault();
@@ -405,6 +449,8 @@ function Backups({ data, destinations, busy, run, onRestore }) {
       <div className="actions"><button className="quiet" disabled={busy}>Save backup settings</button></div>
     </form>
 
+  </SettingsSection>
+  <SettingsSection title="Backup history" actions={<span className="total">{data.backups.length}</span>}>
     {data.backups.length === 0 ? <p className="empty">No backups yet.</p> : <table className="jobs">
       <thead><tr><th>Taken</th><th>Destination</th><th>Size</th><th>Status</th><th /></tr></thead>
       <tbody>{data.backups.map(backup => <tr key={backup.id}>
@@ -422,7 +468,7 @@ function Backups({ data, destinations, busy, run, onRestore }) {
         </td>
       </tr>)}</tbody>
     </table>}
-  </section>;
+  </SettingsSection></>;
 }
 
 /**
@@ -448,13 +494,12 @@ function RestoreDialog({ backup, source, databases, onClose, onDone }) {
     finally { setBusy(false); }
   }
 
-  return <section className="card editor restoreDialog" role="dialog" aria-labelledby="restore-title">
-    <h2 id="restore-title">Restore a backup</h2>
+  return <ResourceDialog title="Restore a backup" busy={busy} onClose={onClose}>
     <dl className="details">
       <div><dt>Backup</dt><dd>{source.name}, taken {when(backup.started_at || backup.created_at)} ({formatBytes(backup.size_bytes)})</dd></div>
       <div><dt>Stored in</dt><dd>{backup.destination_name ?? "removed destination"} <small className="empty"><code>{backup.location}</code></small></dd></div>
     </dl>
-    <form onSubmit={submit}>
+    <form className="editor nested" onSubmit={submit}>
       <label>Restore into<select value={targetId} onChange={event => { setTargetId(event.target.value); setTyped(""); }}>
         {candidates.map(database => <option key={database.id} value={database.id}>
           {database.name} ({engineLabels[database.engine]} {database.version}){database.id === source.id ? " — the database it came from" : ""}
@@ -470,5 +515,5 @@ function RestoreDialog({ backup, source, databases, onClose, onDone }) {
         <button type="button" className="quiet" onClick={onClose}>Cancel</button>
       </div>
     </form>
-  </section>;
+  </ResourceDialog>;
 }

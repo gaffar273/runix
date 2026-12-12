@@ -6,11 +6,11 @@ GitHub must reach `https://<base-domain>/webhooks/github` for pushes to arrive. 
 
 ## Pull request previews
 
-In **Configuration → Webhooks**, turn on **Deploy pull requests** for a GitHub project. This is off by default. The API also accepts `PATCH /projects/<id>/config` with `{"previewsEnabled":true}`.
+In **Configuration → Preview deployments**, turn on **Deploy pull requests** for a GitHub project. This is off by default. The API also accepts `PATCH /projects/<id>/config` with `{"previewsEnabled":true}`.
 
 New Runix GitHub Apps request **Pull requests → Read and write** and subscribe to **Pull request** events. For an existing app, edit its **Permissions & events** on GitHub, select the same permission and event, save, and approve the permission change for the installation. The project owner needs to link that installation in Settings → GitHub. A manual repository webhook can also subscribe to **Pull requests** alongside pushes. Only GitHub App deliveries enable PR comments.
 
-Open a PR from the same repository into the project's configured branch, or push a new commit to an open PR. Runix checks out the exact head commit and gives the PR a project such as `pr-12-weather.<base-domain>`. Long or occupied names get a hash suffix. Check the preview URL and deployment logs under Webhooks. The GitHub App posts a link once the preview is live. A failed update leaves the last successful version serving. A failed comment retries after five minutes.
+Open a PR from the same repository into the project's configured branch, or push a new commit to an open PR. Runix checks out the exact head commit and gives the PR a project such as `pr-12-weather.<base-domain>`. Long or occupied names get a hash suffix. Check the preview URL and deployment logs under Preview deployments. The GitHub App posts a link once the preview is live. A failed update leaves the last successful version serving. A failed comment retries after five minutes.
 
 Only enable this for repositories with trusted contributors. Anyone who can push a branch there can run code on this server. Runix skips forks. Preview URLs have the same visibility as regular app URLs, including for private repositories. Use wildcard DNS and keep production cookies scoped to the production host. Previews share the host and app network. Each gets separate deployment history and Compose volumes, and counts toward the account's project limit. It starts with the parent's root directory, server, mode, port, Compose service, health check and resource limits. Runix omits production variables, linked databases, custom commands and custom domains. Keep build instructions in the repository.
 
