@@ -1,3 +1,4 @@
+import { ServerPicker, Servers } from "./servers.jsx";
 import React, { useEffect, useRef, useState } from "react";
 import { Metrics } from "./Metrics.jsx";
 import { createRoot } from "react-dom/client";
@@ -66,6 +67,7 @@ function CreateProject({ onCreate, onCancel }) {
     setError("");
     try {
       const data = Object.fromEntries(new FormData(event.currentTarget));
+      if (!data.serverId) delete data.serverId;
       await onCreate(await api("/projects", "POST", data));
     } catch (err) { setError(err.message); }
     finally { setBusy(false); }
@@ -84,6 +86,7 @@ function CreateProject({ onCreate, onCancel }) {
     <label>Git repository<input name="repoUrl" required placeholder="https://github.com/owner/repo" value={fields.repoUrl} onChange={change("repoUrl")} /></label>
     <div className="pair"><label>Branch<input name="branch" required value={fields.branch} onChange={change("branch")} /></label>
     <label>Deployment mode<select name="deploymentMode" value={mode} onChange={event => setMode(event.target.value)}><option value="server">Server</option><option value="serverless">Serverless</option><option value="static">Static site</option></select></label></div>
+    <ServerPicker mode={mode} />
     {mode !== "static" && <ResourceLimitFields disabled={busy} />}
     {mode === "serverless" && <label>Idle timeout (seconds)<input name="idleTimeoutSec" type="number" min="1" max="2147483647" defaultValue="300" required /></label>}
     {error && <p role="alert">{error}</p>}
@@ -211,6 +214,7 @@ function Config({ project, variables }) {
     {!variables && <>
       <dl className="details">
         <div><dt>Name</dt><dd>{project.name}</dd></div>
+        <div><dt>Deployment server</dt><dd>{project.server_name || "Local server"}</dd></div>
         <div><dt>Deployment mode</dt><dd>{project.deployment_mode === "static" ? "Static site" : project.deployment_mode === "serverless" ? "Serverless" : "Server"}</dd></div>
       </dl>
       {config && project.deployment_mode === "serverless" && <label>Idle timeout (seconds)<input type="number" min="1" max="2147483647" required value={config.timeout} onChange={event => setConfig({ ...config, timeout: event.target.value })} /></label>}
@@ -296,11 +300,12 @@ function Domains({ project }) {
     </dd></div></dl>
 
     <h3>Custom domains</h3>
+    {project.server_id && <p className="empty">Routes refresh on {project.server_name} every minute. Use Check server for an immediate refresh.</p>}
     {!data && !error && <p>Loading domains…</p>}
     {data && data.domains.length === 0 && <p className="empty">No custom domains yet.</p>}
     {data?.domains.map(domain => <div className="domainRow" key={domain.hostname}>
       <div>
-        <a href={(data.target.mode === "lan" ? "http://" : "https://") + domain.hostname} target="_blank" rel="noreferrer">{domain.hostname}</a>
+        <a href={(data.target.mode === "lan" ? "http://" : "https://") + domain.hostname + (project.http_port && project.http_port !== 80 ? ":" + project.http_port : "")} target="_blank" rel="noreferrer">{domain.hostname}</a>
         {domain.verified
           ? <small className={"dns dns-" + domain.dns.status}>
               {dnsLabels[domain.dns.status]}{domain.dns.status === "elsewhere" && `: ${domain.dns.addresses.join(", ")}`}
@@ -777,6 +782,7 @@ function Workspace({ projects, deploymentsOnly }) {
 
 // Adapted from the Coolify navbar's global search and resource navigation.
 function Sidebar({ projects, project, route, page, detail }) {
+  const admin = useMe()?.admin;
   const [search, setSearch] = useState("");
   const dialog = useRef(null);
   const input = useRef(null);
@@ -804,6 +810,7 @@ function Sidebar({ projects, project, route, page, detail }) {
     ["#overview", "Dashboard"],
     ["#deployments", "Deployments"],
     ["#databases", "Databases"],
+    ...(admin ? [["#servers", "Servers"]] : []),
     ["#settings", "Settings"],
     ["#new", "New project"],
     ...(project ? [
@@ -828,10 +835,11 @@ function Sidebar({ projects, project, route, page, detail }) {
       <a className={"nav " + (page === "deployments" ? "active" : "")} href={projectLink + "/deployments"}>Deployments</a>
       <a className={"nav " + (page === "settings" && detail === "environment" ? "active" : "")} href={projectLink + "/settings/environment"}>Environment variables</a>
     </nav> : <nav className="sideNavigation" aria-label="Workspace">
-      <a className={"nav " + (!creating && route !== "deployments" && route !== "settings" && !route.startsWith("database") ? "active" : "")} href="#overview">▦ <span>Dashboard</span></a>
+      <a className={"nav " + (!creating && route !== "servers" && route !== "deployments" && route !== "settings" && !route.startsWith("database") ? "active" : "")} href="#overview">▦ <span>Dashboard</span></a>
       <a className={"nav " + (route === "settings" ? "active" : "")} href="#settings">⚙ <span>Settings</span></a>
       <a className={"nav " + (route === "deployments" ? "active" : "")} href="#deployments">↥ <span>Deployments</span></a>
       <a className={"nav " + (route.startsWith("database") ? "active" : "")} href="#databases">⛁ <span>Databases</span></a>
+      {admin && <a className={"nav " + (route === "servers" ? "active" : "")} href="#servers">&#9638; <span>Servers</span></a>}
       <a className={"nav " + (creating ? "active" : "")} href="#new">＋ <span>New project</span></a>
       <small className="group">Projects</small>
       {projects.map(item => <a key={item.id} className="nav" href={"#project/" + item.id}><i className="navDot" />{item.name}</a>)}
@@ -900,15 +908,16 @@ function Dashboard() {
   const creating = route === "new";
   const deploymentsOnly = route === "deployments";
   const settings = route === "settings";
+  const servers = useMe()?.admin && route === "servers";
   const databases = route === "databases";
   const databaseId = route.startsWith("database/") ? id : null;
-  const home = !creating && !project && !deploymentsOnly && !settings && !databases && !databaseId;
+  const home = !creating && !project && !deploymentsOnly && !settings && !servers && !databases && !databaseId;
   return <div className={"shell " + (collapsed ? "collapsed" : "")}>
     <Sidebar projects={projects ?? []} project={project} route={route} page={page} detail={detail} />
     <div className="content"><header>
       <button aria-label="Toggle sidebar" aria-expanded={!collapsed} className="toggle" onClick={() => setCollapsed(!collapsed)}>◧</button>
       <span className="divider">/</span><a href="#overview">Workspace</a>
-      {!home && <><span className="divider">/</span><span className="crumb">{project?.name || (settings ? "Settings" : deploymentsOnly ? "Deployments" : databases || databaseId ? "Databases" : "New project")}</span></>}
+      {!home && <><span className="divider">/</span><span className="crumb">{project?.name || (servers ? "Servers" : settings ? "Settings" : deploymentsOnly ? "Deployments" : databases || databaseId ? "Databases" : "New project")}</span></>}
       <button className="quiet themeToggle" type="button" aria-label={"Switch to " + nextTheme + " theme"} onClick={() => setTheme(nextTheme)}>
         <span aria-hidden="true">{nextTheme === "light" ? "☀" : "☾"}</span>
         {nextTheme === "light" ? "Light mode" : "Dark mode"}
@@ -916,7 +925,7 @@ function Dashboard() {
       <UserMenu />
     </header>
     <main><GithubReturn />{error && <p role="alert">{error} <button onClick={load}>Retry</button></p>}
-      {databases ? <DatabaseList projects={projects ?? []} /> : databaseId ? <DatabaseDetail key={databaseId} id={databaseId} projects={projects ?? []} /> :
+      {servers ? <Servers /> : databases ? <DatabaseList projects={projects ?? []} /> : databaseId ? <DatabaseDetail key={databaseId} id={databaseId} projects={projects ?? []} /> :
         settings ? <><Account /><AdminSettings /><GithubSettings /><TunnelSettings /><FunnelSettings /><KeySettings /></> : creating ? <CreateProject onCancel={() => { location.hash = "overview"; }} onCreate={async p => { await load(); location.hash = "project/" + p.id; }} /> :
         project ? <Project key={project.id} project={project} page={page} detail={detail} refreshProjects={load} /> : projects ? <Workspace projects={projects} deploymentsOnly={deploymentsOnly} /> : !error && <p>Loading projects…</p>}
     </main></div></div>;

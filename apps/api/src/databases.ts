@@ -269,7 +269,8 @@ export function registerDatabases(app: FastifyInstance) {
     // Only into the caller's own projects: a link hands out the database's password.
     if (!await canAccessProject(req.caller, req.body.projectId)) return reply.code(404).send({ error: "Project not found" });
     const envVar = req.body.envVar || ENGINES[database.engine].envVar;
-    const { rows: [project] } = await db.query("SELECT env_vars FROM projects WHERE id = $1", [req.body.projectId]);
+    const { rows: [project] } = await db.query("SELECT env_vars, server_id FROM projects WHERE id = $1", [req.body.projectId]);
+    if (project?.server_id) return reply.code(409).send({ error: "Private databases can only link to local projects." });
     if (project.env_vars?.[envVar] !== undefined) {
       return reply.code(409).send({ error: `The project already has a variable named ${envVar}. Remove it first, or link under another name.` });
     }

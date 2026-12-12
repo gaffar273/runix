@@ -18,7 +18,8 @@ export function publicOrigin(hostname: string) {
   return runixMode === "lan" ? `http://${hostname}${httpPort === 80 ? "" : `:${httpPort}`}` : `https://${hostname}`;
 }
 
-export function projectUrl(slug: string) {
+export function projectUrl(slug: string, server?: { domain?: string; https?: boolean; http_port?: number }) {
+  if (server?.domain) return `${server.https ? "https" : "http"}://${slug}.${server.domain}${server.http_port && server.http_port !== 80 ? ":" + server.http_port : ""}`;
   // Local development: the proxy answers *.localhost directly, with no Caddy in front.
   if (baseDomain === "localhost" && runixMode === "public") return `http://${slug}.localhost:${process.env.PROXY_PORT || 8080}`;
   return publicOrigin(`${slug}.${baseDomain}`);
@@ -31,7 +32,7 @@ export const domainKey = (hostname: string) => `runix:domain:${hostname}`;
  * Checks a custom domain typed by a user and returns it lowercased, without a scheme, path,
  * port or trailing dot. Throws a message for the user when it cannot be used.
  */
-export function normalizeCustomDomain(input: string) {
+export function normalizeCustomDomain(input: string, allowSubdomain = false) {
   let hostname = input.trim().toLowerCase().replace(/^[a-z]+:\/\//, "").split(/[/?#]/, 1)[0].replace(/\.$/, "");
   if (/:\d+$/.test(hostname)) hostname = hostname.replace(/:\d+$/, "");
   if (!hostname) throw new Error("Enter a domain, for example app.example.com");
@@ -42,7 +43,7 @@ export function normalizeCustomDomain(input: string) {
   if (!labels.every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) {
     throw new Error("A domain may only contain letters, digits, hyphens and dots (use the xn-- form for other letters)");
   }
-  if (hostname === baseDomain || hostname.endsWith(`.${baseDomain}`)) {
+  if (hostname === baseDomain || (!allowSubdomain && hostname.endsWith(`.${baseDomain}`))) {
     throw new Error(`Hostnames under ${baseDomain} belong to Runix itself`);
   }
   return hostname;

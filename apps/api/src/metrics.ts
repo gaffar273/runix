@@ -1,17 +1,14 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { docker } from "@runix/shared/engine";
 import type { FastifyInstance } from "fastify";
-import { db } from "@runix/db";
+import { db, withServer } from "@runix/db";
 import type { createRedisClient } from "@runix/queue";
-
-const exec = promisify(execFile);
 
 export function registerMetrics(app: FastifyInstance, redis: ReturnType<typeof createRedisClient>) {
   app.get<{ Params: { id: string } }>("/projects/:id/metrics", {
     schema: { params: { type: "object", properties: { id: { type: "string", format: "uuid" } } } }
   }, async (req, reply) => {
     const { rows: [project] } = await db.query(
-      `SELECT p.slug, p.deployment_mode, d.status, d.container_name FROM projects p
+      `SELECT p.server_id, p.slug, d.status, d.container_name FROM projects p
        LEFT JOIN deployments d ON d.id = p.active_deployment_id WHERE p.id = $1`, [req.params.id]);
     if (!project) return reply.code(404).send({ error: "Project not found" });
 
@@ -27,10 +24,10 @@ export function registerMetrics(app: FastifyInstance, redis: ReturnType<typeof c
       p95LatencyMs: latencies[Math.ceil(latencies.length * 0.95) - 1] ?? null,
     };
     let container = null;
-    if (project.status === "live" && project.deployment_mode !== "static" && project.container_name) {
+    if (project.status === "live" && project.container_name) {
       try {
-        const { stdout } = await exec("docker", ["stats", "--no-stream", "--format", "{{json .}}", project.container_name],
-          { timeout: 4500, windowsHide: true });
+        const { stdout } = await withServer(project.server_id, () => docker(["stats", "--no-stream", "--format", "{{json .}}", project.container_name],
+          { timeout: 4500 }));
         const stats = JSON.parse(stdout);
         const [memoryUsage, memoryLimit] = stats.MemUsage.split(" / ");
         const [networkInput, networkOutput] = stats.NetIO.split(" / ");
@@ -39,6 +36,6 @@ export function registerMetrics(app: FastifyInstance, redis: ReturnType<typeof c
         req.log.warn({ slug }, "Container stats unavailable");
       }
     }
-    return reply.header("Cache-Control", "no-store").send({ proxy, container });
+    return reply.header("Cache-Control", "no-store").send({ proxy: project.server_id ? null : proxy, container });
   });
 }

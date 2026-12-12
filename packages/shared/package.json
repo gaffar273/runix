@@ -3,6 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "exports": {
+    "./engine": "./src/engine.ts",
     "./container": "./src/container.ts",
     "./domain": "./src/domain.ts",
     "./s3": "./src/s3.ts"

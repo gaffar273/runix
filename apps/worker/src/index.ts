@@ -1,7 +1,7 @@
 import { rm } from "node:fs/promises";
 import { hostname } from "node:os";
 import { projectUrl } from "@runix/shared/domain";
-import { activateDeployment, db, githubRepo, linkedDatabaseEnv, loadInstanceId, migrate, repoToken } from "@runix/db";
+import { activateDeployment, db, githubRepo, linkedDatabaseEnv, loadInstanceId, migrate, repoToken, withServer } from "@runix/db";
 import { createRedisClient, DEPLOY_STREAM, enqueueDeployment, type RedisClient } from "@runix/queue";
 import { cloneRepo } from "./git.js";
 import { extractUpload } from "./archive.js";
@@ -43,6 +43,7 @@ let current: AbortController | null = null;
 
 async function processMessage(redis: RedisClient, messageId: string, deploymentId: string) {
   let buildDir: string | null = null;
+  let remoteSite: string | undefined;
   let logBuffer = "";
   let logBytes = 0;
   let truncated = false;
@@ -97,10 +98,10 @@ async function processMessage(redis: RedisClient, messageId: string, deploymentI
   try {
     const { rows: [project] } = await db.query(
       `SELECT d.id, d.project_id, d.commit_sha, d.status, d.source_archive, p.user_id,
-              p.slug, p.repo_url, p.branch, p.deployment_mode, p.container_port, p.health_check_path,
+              p.server_id, s.domain, s.https, s.http_port, p.slug, p.repo_url, p.branch, p.deployment_mode, p.container_port, p.health_check_path,
               p.env_vars, p.memory_limit_mb, p.cpu_limit, p.pids_limit,
               p.install_command, p.build_command, p.start_command
-       FROM deployments d JOIN projects p ON d.project_id = p.id
+       FROM deployments d JOIN projects p ON d.project_id = p.id LEFT JOIN servers s ON s.id=p.server_id
        WHERE d.id = $1`,
       [deploymentId]
     );
@@ -178,30 +179,37 @@ async function processMessage(redis: RedisClient, messageId: string, deploymentI
         `Switched the project from ${project.deployment_mode} to static mode.\n`);
       project.deployment_mode = "static";
     }
-    const deployed = project.deployment_mode === "static"
-      ? { type: "static" as const, ...await buildStaticSite(project.slug, deploymentId, buildDir, options) }
-      : {
-          type: "server" as const,
-          ...await buildAndRunContainer(project.slug, deploymentId, buildDir, {
-            ...options,
-            limits: project,
-            containerPort: project.container_port,
-            healthCheckPath: project.health_check_path,
-          }),
-        };
+    const checkout = buildDir;
+    await withServer(project.server_id, async () => {
+      if (project.server_id) appendLog("Using remote Docker over SSH for " + project.domain + "\n");
+      const site = project.deployment_mode === "static"
+        ? await buildStaticSite(project.slug, deploymentId, checkout, options) : null;
+      if (project.server_id) remoteSite = site?.staticDir;
+      const deployed = site && !project.server_id
+        ? { type: "static" as const, ...site }
+        : {
+            type: "server" as const,
+            ...await buildAndRunContainer(project.slug, deploymentId, site?.staticDir ?? checkout, {
+              ...options, staticInfo: site?.info,
+              limits: project,
+              containerPort: site ? 8080 : project.container_port,
+              healthCheckPath: project.health_check_path,
+            }),
+          };
 
-    // The dashboard shows what was detected next to the command overrides.
-    await db.query("UPDATE projects SET build_info = $2 WHERE id = $1", [project.project_id, JSON.stringify(deployed.info)])
-      .catch(() => {});
-    controller.signal.throwIfAborted();
-    await activateDeployment(redis, project.project_id, deploymentId, deployed.type === "static"
-      ? deployed
-      : { ...deployed, config: { port: project.container_port, env: envVars } });
+      // The dashboard shows what was detected next to the command overrides.
+      await db.query("UPDATE projects SET build_info = $2 WHERE id = $1", [project.project_id, JSON.stringify(deployed.info)])
+        .catch(() => {});
+      controller.signal.throwIfAborted();
+      await activateDeployment(redis, project.project_id, deploymentId, deployed.type === "static"
+        ? deployed
+        : { ...deployed, config: { port: project.container_port, env: envVars } });
 
-    const url = projectUrl(project.slug);
-    appendLog(`\n${deployed.type === "server" ? "LIVE AT" : "LIVE STATIC SITE AT"}: ${url}\n`);
-    await pruneProjectArtifacts(project.project_id, (message) => appendLog(message + "\n"))
-      .catch(error => console.error("Could not prune old artifacts:", error.message));
+      const url = projectUrl(project.slug, project);
+      appendLog(`\n${deployed.type === "server" ? "LIVE AT" : "LIVE STATIC SITE AT"}: ${url}\n`);
+      await pruneProjectArtifacts(project.project_id, (message) => appendLog(message + "\n"))
+        .catch(error => console.error("Could not prune old artifacts:", error.message));
+    });
   } catch (err: any) {
     const reason = controller.signal.aborted ? controller.signal.reason : err;
     if (reason instanceof Shutdown && claimed) {
@@ -236,6 +244,7 @@ async function processMessage(redis: RedisClient, messageId: string, deploymentI
     clearTimeout(timeout);
     await pendingFlush?.catch(() => {});
     await flushLogs().catch((error) => console.error(`Could not flush build logs for ${deploymentId}:`, error));
+    if (remoteSite) await rm(remoteSite, { recursive: true, force: true }).catch(() => {});
     if (buildDir) await rm(buildDir, { recursive: true, force: true }).catch(() => {});
     // Ack once handled (even failed) so it is not retried; failures are recorded in Postgres.
     if (acknowledge) await redis.xAck(DEPLOY_STREAM, GROUP, messageId);
