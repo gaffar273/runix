@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { appendFile, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { homedir, hostname } from "node:os";
 import path from "node:path";
@@ -10,13 +10,18 @@ import { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { gzipSync } from "node:zlib";
 
-type Config = { apiUrl: string; apiKey: string };
-type Project = { id: string; name: string; slug: string; deployment_mode: string; active_status: string | null;
+import { parseVariables } from "./env.js";
+import { verifyProject } from "./verify.js";
+
+type Credentials = { apiUrl: string; apiKey: string };
+type Config = Credentials & { profile: string };
+type Profiles = { active: string; profiles: Record<string, Credentials> };
+type Project = { root_directory?: string; id: string; name: string; slug: string; deployment_mode: string; active_status: string | null;
   active_deployment_id: string | null; url: string; repo_url: string; compose_template?: string };
 type Build = { status: string; build_logs: string; error_message?: string };
 type Metrics = { container: { cpuPercent: number; memoryUsage: string; memoryLimit: string } | null;
   proxy: { requests: number; errors: number; avgLatencyMs: number | null } };
-type Link = { projectId: string; slug: string; apiUrl: string };
+type Link = { profile?: string; projectId: string; slug: string; apiUrl: string };
 type Dns = { status: "ok" | "elsewhere" | "missing" | "unknown"; addresses: string[] };
 type Domain = { hostname: string; verified: boolean; taken: boolean; dns: Dns;
   verification: { type: string; name: string; value: string } | null;
@@ -27,7 +32,15 @@ const run = promisify(execFile);
 const directory = path.join(homedir(), ".runix");
 const configFile = path.join(directory, "config.json");
 const usage = `Usage:
-  runix login [--url <runix_url>] [--email <email>]   (or --key <api_key> for scripts)
+  runix start | stop | status     Manage this local Compose installation from its Runix checkout
+  runix pause                     Warn users for two minutes, then stop local hosting until runix start
+  runix login [--profile <name>] [--url <runix_url>] [--email <email>]   (or --key <api_key> for scripts)
+  runix use <profile>             Select a server for unlinked folders and project commands
+  runix profiles                  List saved servers
+  runix share <slug> [--stop]     Get or remove a temporary public HTTPS link
+  runix verify cloudflare|funnel <slug> <page-text>   Check an existing public route over HTTPS
+  runix env push [file] [--yes]   Review names and import variables in a linked folder
+  runix env list | set NAME[=value] | unset NAME
   runix deploy [folder] [--name <name>] [--slug <slug>] [--mode server|static|serverless|compose] [--port <port>] [--service <name>]
       Uploads the folder (default: the current one) and deploys it. The first deploy creates
       the project and links the folder to it in .runix/project.json.
@@ -42,10 +55,10 @@ const usage = `Usage:
   runix domains remove <slug> <hostname>
   runix domains www <slug> <hostname> on|off       Turn that www redirect on or off`;
 
-async function request(config: Config, route: string, options: { method?: string; json?: object; body?: Buffer; type?: string } = {}) {
+async function request(config: Config, route: string, options: { method?: string; json?: object; body?: Buffer; type?: string; signal?: AbortSignal } = {}) {
   const { json, body } = options;
   const response = await fetch(config.apiUrl + route, {
-    method: options.method ?? (json || body ? "POST" : "GET"),
+    method: options.method ?? (json || body ? "POST" : "GET"), signal: options.signal,
     headers: {
       Authorization: "Bearer " + config.apiKey,
       ...(json && { "Content-Type": "application/json" }),
@@ -104,8 +117,33 @@ function ask(question: string, hidden = false): Promise<string> {
   });
 }
 
+async function readProfiles(): Promise<Profiles> {
+  const raw = await readFile(configFile, "utf8").catch(error => {
+    if (error.code !== "ENOENT") throw error;
+    return "";
+  });
+  if (!raw) return { active: "default", profiles: {} };
+  const data = JSON.parse(raw);
+  if (data.apiUrl && data.apiKey) return { active: "default", profiles: { default: data } };
+  if (!data.profiles || !data.active) throw new Error("Invalid Runix profile configuration");
+  return data;
+}
+
+function select(saved: Profiles, link?: Link | null): Config {
+  const profile = !link ? saved.active : link.profile ??
+    Object.keys(saved.profiles).find(key => saved.profiles[key].apiUrl === link.apiUrl);
+  if (!profile || !Object.hasOwn(saved.profiles, profile) ||
+      (link && saved.profiles[profile].apiUrl !== link.apiUrl)) {
+    throw new Error(link ? "No matching login for this folder. Sign in to its saved server or run runix link <slug>." : "Run runix login first");
+  }
+  return { ...saved.profiles[profile], profile };
+}
+
 async function login(args: string[]) {
-  const { values } = parseArgs({ args, options: { url: { type: "string" }, key: { type: "string" }, email: { type: "string" } } });
+  const { values } = parseArgs({ args, options: { profile: { type: "string" }, url: { type: "string" }, key: { type: "string" }, email: { type: "string" } } });
+  const saved = await readProfiles();
+  const profile = values.profile ?? "default";
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(profile)) throw new Error("Invalid profile name");
   const url = new URL(values.url || await ask("Runix URL (e.g. https://runix.example.com): "));
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash)
     throw new Error("Use an HTTP(S) URL such as https://runix.example.com");
@@ -122,9 +160,10 @@ async function login(args: string[]) {
     if (!response.ok || !result.token) throw new Error(result.error || result.message || `Sign-in failed (HTTP ${response.status})`);
     apiKey = result.token;
   }
-  const config = { apiUrl, apiKey };
-  await list(config);
-  await writePrivate(configFile, config);
+  await list({ apiUrl, apiKey, profile });
+  saved.profiles[profile] = { apiUrl, apiKey };
+  saved.active = profile;
+  await writePrivate(configFile, saved);
   console.log("Logged in to " + apiUrl + (values.key ? "" : ". The CLI's key is listed under Settings → API keys, where you can revoke it."));
 }
 
@@ -164,7 +203,7 @@ async function redeploy(config: Config, project: Project) {
 // Packing a folder: a minimal tar writer (regular files and folders only) plus gzip.
 
 const SKIP_ALWAYS = new Set([".git", "node_modules", ".runix", ".vercel", ".DS_Store", "__pycache__", ".venv", "venv"]);
-const isLocalEnv = (name: string) => /^\.env(\..+)?\.local$/.test(name);
+const isLocalEnv = (name: string) => /^\.env(?:\.|$)/i.test(name) && name !== ".env.example";
 
 async function gitFiles(dir: string) {
   try {
@@ -218,7 +257,12 @@ function paxRecord(name: string) {
   return [tarHeader("PaxHeader", record.length, "x", 0o644), record, pad(record.length)];
 }
 
-async function pack(dir: string) {
+async function gitPrefix(dir: string) {
+  return run("git", ["-C", dir, "rev-parse", "--show-prefix"], { windowsHide: true })
+    .then(({ stdout }) => stdout.trim().replace(/\/$/, ""), () => "");
+}
+
+async function pack(dir: string, prefix: string) {
   const listed = await gitFiles(dir);
   const names = (listed ?? await walk(dir))
     .map(name => name.replace(/\\/g, "/"))
@@ -230,8 +274,9 @@ async function pack(dir: string) {
     const info = await lstat(path.join(dir, name)).catch(() => null);
     if (!info?.isFile()) continue; // deleted files git still lists, symlinks
     const content = await readFile(path.join(dir, name));
-    if (Buffer.byteLength(name) > 99) parts.push(...paxRecord(name));
-    parts.push(tarHeader(Buffer.byteLength(name) > 99 ? name.slice(0, 90) : name, content.length, "0",
+    const entry = prefix ? prefix + "/" + name : name;
+    if (Buffer.byteLength(entry) > 99) parts.push(...paxRecord(entry));
+    parts.push(tarHeader(Buffer.byteLength(entry) > 99 ? entry.slice(0, 90) : entry, content.length, "0",
       info.mode & 0o111 ? 0o755 : 0o644), content, pad(content.length));
     files++;
     bytes += content.length;
@@ -270,7 +315,10 @@ async function detectMode(dir: string) {
 }
 
 async function readLink(dir: string): Promise<Link | null> {
-  return JSON.parse(await readFile(path.join(dir, ".runix", "project.json"), "utf8").catch(() => "null"));
+  return JSON.parse(await readFile(path.join(dir, ".runix", "project.json"), "utf8").catch(error => {
+    if (error.code === "ENOENT") return "null";
+    throw error;
+  }));
 }
 
 async function writeLink(dir: string, link: Link) {
@@ -280,19 +328,21 @@ async function writeLink(dir: string, link: Link) {
     "This folder links the project to Runix (runix deploy). It holds no secrets; keep it out of Git.\n");
   const gitignore = path.join(dir, ".gitignore");
   const current = await readFile(gitignore, "utf8").catch(() => null);
-  if (current !== null && !/^\/?\.runix\/?$/m.test(current)) {
-    await appendFile(gitignore, (current.endsWith("\n") || !current ? "" : "\n") + ".runix\n");
+  if (!/^\/?\.runix\/?$/m.test(current ?? "") && process.stdin.isTTY &&
+      /^y(es)?$/i.test(await ask("Add .runix/ to .gitignore? [y/N] "))) {
+    await appendFile(gitignore, (!current || current.endsWith("\n") ? "" : "\n") + ".runix/\n");
   }
 }
 
 async function createProject(config: Config, dir: string, values: { name?: string; slug?: string; mode?: string }) {
+  const rootDirectory = await gitPrefix(dir);
   const name = values.name || path.basename(dir);
   const mode = values.mode || await detectMode(dir);
   if (!["server", "static", "serverless", "compose"].includes(mode)) throw new Error("--mode must be server, static, serverless or compose");
   let slug = values.slug || slugify(name);
   for (let attempt = 0; ; attempt++) {
     try {
-      const project = await (await request(config, "/projects", { json: { name, slug, deploymentMode: mode } })).json();
+      const project = await (await request(config, "/projects", { json: { name, slug, deploymentMode: mode, rootDirectory } })).json();
       console.error(`Created project ${name} (${mode} mode) at ${slug}`);
       return project as { id: string; slug: string };
     } catch (error) {
@@ -303,18 +353,20 @@ async function createProject(config: Config, dir: string, values: { name?: strin
   }
 }
 
-async function deployFolder(config: Config, dir: string, values: { name?: string; slug?: string; mode?: string; port?: string; service?: string }) {
+async function deployFolder(saved: Profiles, dir: string, values: { name?: string; slug?: string; mode?: string; port?: string; service?: string }) {
   const info = await lstat(dir).catch(() => null);
   if (!info?.isDirectory()) throw new Error(`${dir} is not a folder`);
-  const projects = await list(config);
   const link = await readLink(dir);
+  const config = select(saved, link);
+  console.error("Server " + config.profile + " (" + config.apiUrl + ")");
+  const projects = await list(config);
   let project = link && link.apiUrl === config.apiUrl ? projects.find(item => item.id === link.projectId) : undefined;
-  if (link && !project) console.error("The linked project no longer exists; creating a new one.");
+  if (link && !project) throw new Error("Linked project missing or inaccessible. Run runix link <slug> to change it.");
   if (!project) {
     if (values.service && !values.mode) values.mode = "compose";
     if (values.service && values.mode !== "compose") throw new Error("--service requires Compose mode");
     const created = await createProject(config, dir, values);
-    await writeLink(dir, { projectId: created.id, slug: created.slug, apiUrl: config.apiUrl });
+    await writeLink(dir, { projectId: created.id, slug: created.slug, apiUrl: config.apiUrl, profile: config.profile });
     project = (await list(config)).find(item => item.id === created.id)!;
   } else if (project.repo_url) {
     console.error(`Note: ${project.slug} also deploys from ${project.repo_url}; this upload replaces it until the next push.`);
@@ -326,7 +378,9 @@ async function deployFolder(config: Config, dir: string, values: { name?: string
     await request(config, "/projects/" + project.id + "/config", { method: "PATCH", json: { containerPort: port, composeService: values.service } });
   }
 
-  const { archive, files, bytes, fromGit } = await pack(dir);
+  const root = project.root_directory ?? "";
+  const prefix = root && root === await gitPrefix(dir) ? root : "";
+  const { archive, files, bytes, fromGit } = await pack(dir, prefix);
   console.error(`Uploading ${files} files (${(bytes / 1024 / 1024).toFixed(1)} MB, ${(archive.length / 1024 / 1024).toFixed(1)} MB compressed)` +
     (fromGit ? ", following .gitignore" : ""));
   const deployment = await (await request(config, "/projects/" + project.id + "/uploads",
@@ -408,13 +462,102 @@ async function domains(config: Config, args: string[]) {
   console.log(`The www redirect for ${host} is ${toggle}.`);
 }
 
+async function variables(saved: Profiles, args: string[]) {
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { yes: { type: "boolean" } } });
+  const [action, arg] = positionals;
+  const link = await readLink(process.cwd());
+  if (!link) throw new Error("Run runix link <slug> or runix deploy in this folder first.");
+  const config = select(saved, link);
+  const project = (await list(config)).find(p => p.id === link.projectId);
+  if (!project) throw new Error("Linked project missing or inaccessible.");
+  const route = "/projects/" + project.id;
+  if (positionals.length > 2 || (action !== "push" && values.yes)) throw new Error(usage);
+  if (action === "list" && !arg) {
+    const names = await (await request(config, route + "/env")).json() as string[];
+    for (const key of names) console.log(key);
+    return;
+  }
+  let changes: { set?: Record<string, string>; unset?: string[] };
+  if (action === "push") {
+    const file = arg ?? (await lstat(".env.local").catch(() => null) ? ".env.local" : ".env.production");
+    const set = parseVariables(await readFile(file, "utf8"));
+    console.error("Import into " + project.slug + " on " + config.apiUrl + ": " + Object.keys(set).join(", "));
+    if (!values.yes) {
+      if (!process.stdin.isTTY) throw new Error("Confirmation required. Pass --yes to import in a script.");
+      if (!/^y(es)?$/i.test(await ask("Replace matching variables? [y/N] "))) return;
+    }
+    changes = { set };
+  } else if (arg && (action === "set" || action === "unset")) {
+    const key = arg.split("=", 1)[0];
+    if (!/^[a-zA-Z_][a-zA-Z0-9_]{0,255}$/.test(key) || ["__proto__", "constructor", "prototype"].includes(key)) throw new Error("Invalid variable name");
+    if (action === "unset" && arg !== key) throw new Error(usage);
+    changes = action === "unset" ? { unset: [key] } :
+      { set: { [key]: arg === key ? await ask("Value for " + key + ": ", true) : arg.slice(key.length + 1) } };
+  } else throw new Error(usage);
+  await request(config, route + "/env", { method: "PATCH", json: changes });
+  console.log("Saved. Redeploy for changes to take effect.");
+}
+
+async function share(config: Config, args: string[]) {
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { stop: { type: "boolean" } } });
+  if (positionals.length !== 1) throw new Error(usage);
+  const project = (await list(config)).find(p => p.slug === positionals[0]);
+  if (!project) throw new Error("Unknown project");
+  const route = "/projects/" + project.id + "/share";
+  if (values.stop) {
+    await request(config, route, { method: "DELETE" });
+    return console.log("Stopped sharing " + project.slug);
+  }
+  console.error("Temporary public URL for demos only. Anyone with the link can visit. Use Funnel or a domain for a stable URL.");
+  for (let i = 0; i < 30; i++) {
+    const result = await (await request(config, route, { method: i ? "GET" : "PUT" })).json() as { url?: string; status: string };
+    if (result.status === "connected" && result.url) return console.log(result.url);
+    if (result.status !== "connecting") throw new Error("Public link " + result.status + ". Check the project dashboard.");
+    await delay(2000);
+  }
+  throw new Error("Still connecting. Run runix share " + project.slug + " again to check.");
+}
+
 async function main() {
   const [command, ...args] = process.argv.slice(2);
   if (!command || command === "--help" || command === "-h" || command === "help") return console.log(usage);
+  if (["start", "stop", "pause", "status"].includes(command)) {
+    if (args.length) throw new Error(usage);
+    const win = process.platform === "win32";
+    const launcher = win ? "install.ps1" : "install.sh";
+    if (!await lstat(launcher).then(file => file.isFile(), () => false) ||
+        !await lstat("infra/docker/control.mjs").then(file => file.isFile(), () => false)) {
+      throw new Error("Run this from the trusted Runix installation folder on the Docker host.");
+    }
+    const params = win ? ["-NoProfile", "-File", launcher, "-Action", command] : [launcher, command];
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn(win ? "powershell.exe" : "sh", params, { stdio: "inherit" });
+      child.on("error", reject);
+      child.on("exit", code => code === 0 ? resolve() : reject(new Error("Runix " + command + " failed")));
+    });
+    return;
+  }
   if (command === "login") return login(args);
-  const config: Config = JSON.parse(await readFile(configFile, "utf8").catch(() => {
-    throw new Error("Run runix login first");
-  }));
+  const saved = await readProfiles();
+  if (command === "use") {
+    if (args.length !== 1 || !Object.hasOwn(saved.profiles, args[0])) throw new Error("Unknown profile. Run runix profiles.");
+    saved.active = args[0];
+    await writePrivate(configFile, saved);
+    return console.log("Using " + saved.active);
+  }
+  if (command === "profiles") {
+    for (const [name, credentials] of Object.entries(saved.profiles)) {
+      console.log((name === saved.active ? "* " : "  ") + name + "  " + credentials.apiUrl);
+    }
+    return;
+  }
+  if (command === "env") return variables(saved, args);
+  const config = select(saved);
+  if (command === "share") return share(config, args);
+  if (command === "verify") {
+    const host = await verifyProject(args, route => request(config, route, { signal: AbortSignal.timeout(20000) }));
+    return console.log("PASS", args[0], host, "served the expected app over HTTPS on profile", config.profile);
+  }
 
   if (command === "deploy") {
     const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
@@ -429,7 +572,7 @@ async function main() {
       if (!project) throw new Error(`${target} is neither a folder nor a project`);
       return redeploy(config, project);
     }
-    return deployFolder(config, path.resolve(target), values);
+    return deployFolder(saved, path.resolve(target), values);
   }
 
   if (command === "link") {
@@ -437,7 +580,7 @@ async function main() {
     const project = (await list(config)).find(item => item.slug === args[0]);
     if (!project) throw new Error("Unknown project: " + args[0]);
     const dir = path.resolve(args[1] ?? ".");
-    await writeLink(dir, { projectId: project.id, slug: project.slug, apiUrl: config.apiUrl });
+    await writeLink(dir, { projectId: project.id, slug: project.slug, apiUrl: config.apiUrl, profile: config.profile });
     return console.log(`Linked ${dir} to ${project.slug}. Run runix deploy there to upload it.`);
   }
 

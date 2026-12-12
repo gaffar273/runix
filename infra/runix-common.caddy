@@ -34,7 +34,9 @@
 		reverse_proxy {$RUNIX_API_UPSTREAM:127.0.0.1:4000}
 	}
 	handle_path /api/* {
-		reverse_proxy {$RUNIX_API_UPSTREAM:127.0.0.1:4000}
+		reverse_proxy {$RUNIX_API_UPSTREAM:127.0.0.1:4000} {
+			header_up -X-Runix-Local-Setup
+		}
 	}
 	# The dashboard is public files; every API call needs a signed-in account or an API key.
 	handle {
@@ -54,7 +56,7 @@
 		rewrite * /internal/instance
 		reverse_proxy {$RUNIX_API_UPSTREAM:127.0.0.1:4000}
 	}
-	@dashboard expression `{http.request.host} == "{$RUNIX_BASE_DOMAIN:localhost}" || {http.request.host}.matches("^[0-9.]+$") || {http.request.host}.startsWith("[")`
+	@dashboard expression `{http.request.host} == "localhost" || {http.request.host} == "{$RUNIX_BASE_DOMAIN:localhost}" || {http.request.host}.matches("^[0-9.]+$") || {http.request.host}.startsWith("[")`
 	handle @dashboard {
 		import dashboard
 	}
@@ -68,6 +70,17 @@
 # Docker Compose). It exists in every mode, so a tunnel can be added to any installation.
 :8081 {
 	bind {$RUNIX_ORIGIN_BIND:127.0.0.1}
+	# Diagnostics on the tunnel origin only. These headers are never authorization.
+	@funnelProbe {
+		path /.well-known/runix-instance
+		header Tailscale-Funnel-Request ?1
+	}
+	@cloudflareProbe {
+		path /.well-known/runix-instance
+		header Cf-Ray *
+	}
+	header @cloudflareProbe X-Runix-Ingress cloudflare
+	header @funnelProbe X-Runix-Ingress funnel
 	import plain_site
 }
 

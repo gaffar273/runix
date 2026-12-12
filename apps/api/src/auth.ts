@@ -2,6 +2,7 @@ import { createHash, randomBytes, scrypt as scryptCallback, timingSafeEqual } fr
 import { promisify } from "node:util";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { db } from "@runix/db";
+import { localSetup, localDashboard } from "./local.js";
 
 const scrypt = promisify(scryptCallback) as (password: string, salt: Buffer, length: number) => Promise<Buffer>;
 const digest = (key: string) => createHash("sha256").update(key).digest();
@@ -67,7 +68,7 @@ const PUBLIC = new Set(["GET /health", "POST /webhooks/github", "GET /auth/confi
   "GET /internal/instance"]);
 const PROJECT_ROUTES = new Set(["/projects/:id", "/projects/:id/rollback", "/projects/:id/config", "/projects/:id/deployments",
   "/projects/:id/metrics", "/projects/:id/uploads", "/projects/:id/domains", "/projects/:id/domains/:hostname",
-  "/projects/:id/databases", "/projects/:id/team"]);
+  "/projects/:id/databases", "/projects/:id/team", "/projects/:id/share", "/projects/:id/env"]);
 const DEPLOYMENT_ROUTES = new Set(["/deployments/:id", "/deployments/:id/logs", "/deployments/:id/cancel", "/deployments/:id/runtime-logs"]);
 const ROOT_ONLY = new Set(["/internal/tls"]);
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -168,14 +169,16 @@ export function registerAuth(app: FastifyInstance) {
   // ---------------------------------------------------------------------------------------------
   // Accounts
 
-  app.get("/auth/config", async () => {
+  app.get("/auth/config", async (req, reply) => {
+    reply.header("Cache-Control", "no-store");
     const { rows: [{ count }] } = await db.query("SELECT COUNT(*)::int AS count FROM users");
-    return { needsSetup: count === 0, signupOpen: count > 0 && await signupOpen() };
+    return { needsSetup: count === 0, signupOpen: count > 0 && await signupOpen(),
+      ...(count === 0 && localDashboard && { localDashboard, localSetup: localSetup(req) }) };
   });
 
   /**
-   * The first account becomes the admin and needs the server's setup key (RUNIX_API_KEY), so
-   * nobody else can claim a fresh server. Later accounts need sign-ups to be open.
+   * First signup requires the key or the isolated host-only dashboard. Later accounts
+   * need sign-ups to be open, even when created through the local dashboard.
    */
   app.post<{ Body: { email: string; password: string; name?: string; setupKey?: string; client?: string; clientName?: string } }>(
     "/auth/signup", { schema: { body: credentials } }, async (req, reply) => {
@@ -188,9 +191,9 @@ export function registerAuth(app: FastifyInstance) {
         const { rows: [{ count }] } = await connection.query("SELECT COUNT(*)::int AS count FROM users");
         const first = count === 0;
         if (first) {
-          if (!root || !timingSafeEqual(root, digest(setupKey))) {
+          if (!localSetup(req) && (!root || !timingSafeEqual(root, digest(setupKey)))) {
             await connection.query("ROLLBACK");
-            return reply.code(403).send({ error: "The setup key is wrong. It is RUNIX_API_KEY in the server's .env (also in /root/runix-credentials.txt)." });
+            return reply.code(403).send({ error: "The setup key is wrong. Check the Compose launcher output or the server's /root/runix-credentials.txt for a host install." });
           }
         } else if (!await signupOpen()) {
           await connection.query("ROLLBACK");

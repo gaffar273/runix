@@ -1,18 +1,25 @@
 import React, { useState } from "react";
-import { Activity, ArrowUpRight, CircleCheck, Moon, Box, ChevronRight, CloudUpload, FolderGit2, GitBranch, GitCommitHorizontal, GitPullRequest, Layers, LayoutGrid, List, Plus, Search, SlidersHorizontal } from "lucide-react";
+import { ArrowUpRight, Box, ChevronDown, Clock3, CloudUpload, FolderGit2, GitBranch, GitPullRequest, Layers, LayoutGrid, List, Plus, Search, SlidersHorizontal } from "lucide-react";
+import { Overview, projectState } from "./overview.jsx";
 import { StackArt } from "./brand.jsx";
 import { useLocalStorage } from "usehooks-ts";
 
-// A stable mirrored pixel mark derived from the project ID.
+// Use the same shape and color for a project throughout the workspace.
+const marks = [
+  ["#508bff", "M3 17 10 4h5L8 17zm7 3L19 4h4l-9 16Z"],
+  ["#aa7aff", "M2 7 12 2l10 5-10 5zM2 12l3-1.5L12 14l7-3.5 3 1.5-10 5zM2 17l3-1.5L12 19l7-3.5 3 1.5-10 5z"],
+  ["#f46297", "M11 2v9H2a9 9 0 0 1 9-9zm2 0a9 9 0 0 1 9 9h-9zM2 13h9v9a9 9 0 0 1-9-9zm11 0h9a9 9 0 0 1-9 9z"],
+  ["#20bada", "M12 2 22 8 12 14 2 8zm-10 9 9 5.4V23l-9-5.4zm20 0v6.6L13 23v-6.6Z"],
+  ["#fc914a", "M14 1 3 14h7l-1 9 12-14h-8Z"],
+  ["#747aff", "M2 19 12 3l10 16h-6l-4-7-4 7z"],
+  ["#d568ee", "M3 3h8v8H3zm10 0h8v8h-8zM3 13h8v8H3zm10 4a4 4 0 1 1 8 0 4 4 0 0 1-8 0"],
+  ["#e4ad32", "M10 2h4v6l5-3 2 4-5 3 5 3-2 4-5-3v6h-4v-6l-5 3-2-4 5-3-5-3 2-4 5 3z"]
+];
+
 export function ProjectMark({ id }) {
-  const bits = parseInt(id.slice(0, 8), 16);
-  const ink = ["#68a4ff", "#45caa7", "#e99755", "#e380ad", "#a692ff", "#6ac6e6"][bits % 6];
-  return <span className="pixelMark" style={{ "--ink": ink }} aria-hidden="true">
-    <svg viewBox="0 0 15 15" fill="currentColor">{Array.from({ length: 25 }, (_, i) => {
-      const x = i % 5, y = Math.floor(i / 5);
-      return (i === 12 || bits & 1 << (y * 3 + Math.min(x, 4 - x))) ?
-        <rect key={i} width="2.8" height="2.8" rx=".35" x={x * 3} y={y * 3} /> : null;
-    })}</svg>
+  const [ink, shape] = marks[parseInt(id.slice(0, 8), 16) % marks.length] ?? marks[0];
+  return <span className="projectMark" style={{ "--ink": ink }} aria-hidden="true">
+    <svg viewBox="0 0 24 24" fill="currentColor"><path d={shape} /></svg>
   </span>;
 }
 
@@ -30,13 +37,14 @@ function ProjectCard({ project: p, latest, Status }) {
   const Source = p.preview_number ? GitPullRequest : p.compose_template ? Box : p.repo_url ? FolderGit2 : CloudUpload;
   const history = latest?.created_at || p.active_since;
   const status = p.active_status ?? latest?.status ?? "inactive";
+  const update = p.active_status && { failed: "Build failed", building: "Building", queued: "Queued" }[latest?.status];
   const host = new URL(p.url).host;
   return <article className="projectCard">
     <div className="cardTop">
       <ProjectMark id={p.id} />
       <div className="projectIdentity">
-        <a className="cardLink" href={link}>{p.name}</a>
-        {p.active_deployment_id ? <a href={p.url} className="hostLink" target="_blank" rel="noreferrer"><span>{host}</span><ArrowUpRight /></a> :
+        <a className="cardLink" href={link} title={p.name}>{p.name}</a>
+        {p.active_deployment_id ? <a href={p.url} className="hostLink" title={host} target="_blank" rel="noreferrer"><span>{host}</span><ArrowUpRight /></a> :
           <span className="hostLink">{host}</span>}
       </div>
       <Status status={status} />
@@ -46,44 +54,24 @@ function ProjectCard({ project: p, latest, Status }) {
       {p.team_name && <small>{p.team_name}</small>}
     </div>
     <div className="cardBottom">
-      {p.repo_url ? <span title={p.branch}><GitBranch />{p.branch}</span> : <span><Layers />{p.deployment_mode}</span>}
+      {p.repo_url ? <span title={p.branch}><GitBranch /><span>{p.branch}</span></span> : <span><Layers />{p.deployment_mode}</span>}
       <a href={link + "/deployments"} title="Deployment history">
-        {latest?.status === "failed" && p.active_status ? <span className="failure">Build failed</span> :
-          history ? <><GitCommitHorizontal />{relativeTime(history)}</> : "No deployments"}<ChevronRight />
+        {update ? <span className={latest.status === "failed" ? "failure" : "pending"}>{update}</span> :
+          history ? <><Clock3 /><time dateTime={history} title={new Date(history).toLocaleString()}>{relativeTime(history)}</time></> : "No deployments"}
       </a>
     </div>
   </article>;
 }
 
-function Summary({ projects, deployments }) {
-  const series = deployments?.slice(0, 24).reverse();
-  return <div className="summary">
-    {[[Layers, "Total projects", projects.length],
-      [CircleCheck, "Live apps", projects.filter(p => p.active_status === "live").length],
-      [Moon, "Sleeping", projects.filter(p => p.active_status === "sleeping").length]
-    ].map(([Icon, label, count]) => <div key={label}>
-      <span><Icon />{label}</span><strong>{count}</strong>
-    </div>)}
-    <a href="#deployments" aria-label="View recent deployment activity">
-      <span><Activity />Deployment activity <ArrowUpRight /></span>
-      {series?.length ? <div className="activityStrip">
-        {Array.from({ length: 24 - series.length }, (_, i) => <i key={i} />)}
-        {series.map(d => <i key={d.id} className={d.status}
-          title={d.project_name + " · " + d.status + " · " + relativeTime(d.created_at)} />)}
-      </div> : <small>{!series ? "—" : "No deployments yet"}</small>}
-    </a>
-  </div>;
-}
-
-export function Catalog({ projects, deployments, canCreate, Status }) {
+export function Catalog({ projects, deployments, cutoff, error, canCreate, Status }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
   const [view, setView] = useLocalStorage("runix-project-layout", "grid");
   const latest = new Map();
   for (const d of deployments ?? []) if (!latest.has(d.project_id)) latest.set(d.project_id, d);
   const matches = projects.filter(p =>
-    (filter === "all" || (filter === "preview" ? p.preview_number : filter === "inactive" ? !p.active_status : p.active_status === filter)) &&
-    [p.name, p.slug, p.repo_url, p.team_name, p.branch].some(value => value?.toLowerCase().includes(query.trim().toLowerCase()))
+    (filter === "all" || (filter === "preview" ? p.preview_number : projectState(p) === filter)) &&
+    [p.name, p.slug, p.repo_url, p.team_name, p.branch, p.url].some(value => value?.toLowerCase().includes(query.trim().toLowerCase()))
   );
   return <section className="catalog" aria-label="Projects">
     <div className="projectTitle workspaceTitle">
@@ -91,14 +79,14 @@ export function Catalog({ projects, deployments, canCreate, Status }) {
       {canCreate && projects.length > 0 && <a className="primary" href="#new"><Plus />New project</a>}
     </div>
     {projects.length > 0 && <>
-    <Summary projects={projects} deployments={deployments} />
+    <Overview {...{ projects, deployments, cutoff, error, filter }} onFilter={setFilter} />
     <div className="catalogControls">
-      <h2>Projects <span className="total">{projects.length}</span></h2>
+      <h2>Projects <span className="total" aria-live="polite">{matches.length}</span></h2>
       <label className="findProject"><Search /><input type="search" aria-label="Search projects" placeholder="Search projects…" value={query} onChange={e => setQuery(e.target.value)} /></label>
       <label className="statusFilter"><SlidersHorizontal /><select aria-label="Filter projects" value={filter} onChange={e => setFilter(e.target.value)}>
         <option value="all">All projects</option><option value="live">Live apps</option><option value="sleeping">Sleeping</option>
-        <option value="inactive">No live app</option><option value="preview">PR previews</option>
-      </select></label>
+        <option value="inactive">Inactive</option><option value="preview">PR previews</option>
+      </select><ChevronDown /></label>
       <div className="viewSwitch" role="group" aria-label="Project layout">
         <button title="Grid" aria-label="Grid" aria-pressed={view === "grid"} onClick={() => setView("grid")}><LayoutGrid /></button>
         <button title="List" aria-label="List" aria-pressed={view === "list"} onClick={() => setView("list")}><List /></button>
@@ -108,11 +96,17 @@ export function Catalog({ projects, deployments, canCreate, Status }) {
     <div className={"projectsGrid " + view}>
       {matches.map(p => <ProjectCard project={p} latest={latest.get(p.id)} Status={Status} key={p.id} />)}
     </div>
-    {!matches.length && <div className="emptyPanel">{projects.length ? <Search /> : <StackArt />}
-      <h2>{projects.length ? "No matching projects" : canCreate ? "Deploy your first project" : "No projects yet"}</h2>
-      {projects.length ? <button className="quiet" onClick={() => { setQuery(""); setFilter("all"); }}>Clear filters</button> :
-        canCreate ? <><p>Import a repository, deploy a folder or start with a one-click app.</p><a href="#new" className="primary"><Plus />New project</a></> :
-          <p>A team admin can add a project here.</p>}
+    {projects.length > 0 && !matches.length && <div className="emptyPanel">
+      <Search /><h2>No matching projects</h2>
+      <button className="quiet" onClick={() => { setQuery(""); setFilter("all"); }}>Clear filters</button>
+    </div>}
+    {!projects.length && <div className="firstProject">
+      <div>
+        <h2>{canCreate ? "Deploy your first project" : "No projects yet"}</h2>
+        <p>{canCreate ? "Import a Git repository, deploy a local folder, or start with a one-click app." : "A team admin can add a project here."}</p>
+        {canCreate && <a href="#new" className="primary"><Plus />New project</a>}
+      </div>
+      <StackArt />
     </div>}
   </section>;
 }

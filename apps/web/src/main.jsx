@@ -14,6 +14,9 @@ import { Teams, manages } from "./teams.jsx";
 import { Navigation } from "./navigation.jsx";
 import { Account, AdminSettings, api, AuthGate, KeySettings, runtimeLogsUrl, useMe } from "./auth.jsx";
 import { GithubReturn, GithubSettings, RepoPicker, slugify } from "./github.jsx";
+import { parseVariables } from "../../cli/src/env.ts";
+import { NetworkSettings } from "./network.jsx";
+import { QuickLink, HostingStatus, PowerWarning } from "./hosting.jsx";
 import { TunnelSettings } from "./tunnel.jsx";
 import { FunnelSettings } from "./funnel.jsx";
 import { DatabaseDetail, DatabaseList, engineLabels } from "./databases.jsx";
@@ -153,6 +156,8 @@ function CreateProject({ onCreate, onCancel, teams, scope }) {
     {!template && <><label>Git repository<input name="repoUrl" required placeholder="https://github.com/owner/repo" value={fields.repoUrl} onChange={change("repoUrl")} /></label>
     <div className="pair"><label>Branch<input name="branch" required value={fields.branch} onChange={change("branch")} /></label>
     <label>Deployment mode<select name="deploymentMode" value={mode} onChange={event => setMode(event.target.value)}><option value="server">Server</option><option value="serverless">Serverless</option><option value="static">Static site</option><option value="compose">Docker Compose</option></select></label></div>
+    <label>Root directory<input name="rootDirectory" placeholder="Repository root" maxLength="512" spellCheck="false" />
+      <small className="empty">For a monorepo, enter a folder such as apps/api.</small></label>
     {mode === "compose" && <ComposeFields />}</>}
     <ServerPicker mode={mode} />
     {!template && mode !== "static" && <ResourceLimitFields key={mode} compose={mode === "compose"} disabled={busy} />}
@@ -205,6 +210,8 @@ function LinkedDatabases({ project }) {
 
 // Adapted from Coolify's shared environment-variable view and general settings.
 function Config({ project, variables }) {
+  const variableId = useRef(0);
+  const [block, setBlock] = useState("");
   const compose = project.deployment_mode === "compose";
   const [config, setConfig] = useState(null);
   const [message, setMessage] = useState("");
@@ -220,8 +227,9 @@ function Config({ project, variables }) {
         memoryLimitMb: data.memory_limit_mb, cpuLimit: data.cpu_limit, pidsLimit: data.pids_limit,
         timeout: data.idle_timeout_sec,
         install: data.install_command ?? "", build: data.build_command ?? "", start: data.start_command ?? "",
+        root: data.root_directory ?? "", watch: (data.watch_paths ?? []).join("\n"),
         buildInfo: data.build_info,
-        vars: Object.entries(data.env_vars).map(([key, value]) => ({ id: crypto.randomUUID(), key, value }))
+        vars: Object.entries(data.env_vars).map(([key, value]) => ({ id: ++variableId.current, key, value }))
       });
     }).catch(err => { if (current) setError(err.message); });
     return () => { current = false; };
@@ -236,6 +244,19 @@ function Config({ project, variables }) {
       await api("/projects/" + project.id, "DELETE");
       location.hash = "overview";
     } catch (err) { setError(err.message); setBusy(false); }
+  }
+
+  function importVariables() {
+    setError("");
+    setMessage("");
+    try {
+      const incoming = parseVariables(block);
+      const rows = new Map(config.vars.filter(row => row.key || row.value).map(row => [row.key, row]));
+      for (const [key, value] of Object.entries(incoming)) rows.set(key, { id: ++variableId.current, key, value });
+      setConfig({ ...config, vars: [...rows.values()] });
+      setMessage("Review " + Object.keys(incoming).join(", ") + " and save to apply.");
+      setBlock("");
+    } catch (err) { setError(err.message); }
   }
 
   function changeVariable(id, changes) {
@@ -259,6 +280,10 @@ function Config({ project, variables }) {
         ...(compose ? (!project.compose_template && { composeService: config.service.trim() }) :
           { ...commands, startCommand: config.start.trim() }),
       };
+      if (!variables && !project.compose_template) {
+        changes.rootDirectory = config.root.trim();
+        changes.watchPaths = config.watch.split("\n").map(line => line.trim()).filter(Boolean);
+      }
       if (!variables && project.deployment_mode === "serverless") changes.idleTimeoutSec = Number(config.timeout);
       await api("/projects/" + project.id + "/config", "PATCH", changes);
       setMessage(!variables && project.deployment_mode === "serverless" ? "Saved." : "Saved. Changes apply on the next deployment.");
@@ -269,18 +294,25 @@ function Config({ project, variables }) {
   return <form className="card editor" onSubmit={save}>
     <div className="sectionTitle">
       <h2>{variables ? "Environment variables" : "General"}</h2>
-      {config && <button disabled={busy}>Save</button>}
+      {config && <button disabled={busy || Boolean(block.trim())}>Save</button>}
     </div>
     {variables && <LinkedDatabases project={project} />}
     {variables && config && <>
       <fieldset disabled={busy}>
+        <details>
+          <summary>Paste a .env file</summary>
+          <label>Variables<textarea rows="5" autoComplete="off" spellCheck="false" value={block}
+            placeholder="NAME=value" onChange={event => setBlock(event.target.value)} /></label>
+          <small className="empty">Matching names replace existing values. Review before saving.</small>
+          <button type="button" className="quiet" disabled={!block.trim()} onClick={importVariables}>Import variables</button>
+        </details>
         {config.vars.length === 0 && <p className="empty">No environment variables configured.</p>}
         {config.vars.map((variable, index) => <div className="variable" key={variable.id}>
           <label>Name<input required pattern="[^=]+" value={variable.key} placeholder="API_URL" onChange={event => changeVariable(variable.id, { key: event.target.value })} /></label>
           <label>Value<textarea rows="1" spellCheck="false" value={variable.value} onChange={event => changeVariable(variable.id, { value: event.target.value })} /></label>
           <button className="quiet" type="button" aria-label={"Remove variable " + (index + 1)} onClick={() => setConfig({ ...config, vars: config.vars.filter(row => row.id !== variable.id) })}>Remove</button>
         </div>)}
-        <button className="quiet" type="button" onClick={() => setConfig({ ...config, vars: [...config.vars, { id: crypto.randomUUID(), key: "", value: "" }] })}>＋ Add variable</button>
+        <button className="quiet" type="button" onClick={() => setConfig({ ...config, vars: [...config.vars, { id: ++variableId.current, key: "", value: "" }] })}>＋ Add variable</button>
       </fieldset>
     </>}
     {!variables && <>
@@ -291,6 +323,16 @@ function Config({ project, variables }) {
         {config && project.compose_template && <div><dt>Public service</dt><dd>{config.service} · port {config.port}</dd></div>}
       </dl>
       {config && project.deployment_mode === "serverless" && <label>Idle timeout (seconds)<input type="number" min="1" max="2147483647" required value={config.timeout} onChange={event => setConfig({ ...config, timeout: event.target.value })} /></label>}
+      {config && !project.compose_template && <>
+        <label>Root directory<input maxLength="512" spellCheck="false" placeholder="Repository root" value={config.root}
+          onChange={event => setConfig({ ...config, root: event.target.value })} />
+          <small className="empty">Runix builds only this folder, for example apps/api. Leave blank to build the entire project.</small>
+        </label>
+        {project.repo_url && config.root && <label>Additional paths to watch<textarea rows="2" spellCheck="false"
+          placeholder="packages/shared" value={config.watch} onChange={event => setConfig({ ...config, watch: event.target.value })} />
+          <small className="empty">One repository path per line. Changes here also trigger a build.</small>
+        </label>}
+      </>}
       {config && compose && !project.compose_template && <ComposeFields config={config}
         onChange={(name, value) => setConfig({ ...config, [name]: value })} />}
       {config && !compose && <BuildCommandFields config={config} mode={project.deployment_mode} disabled={busy}
@@ -567,7 +609,8 @@ function ProjectDeployments({ project, history, rollback, busy }) {
       {matches.map(deployment => <div className="deploymentEvent" key={deployment.id}>
         <strong>{project.role === "viewer" ? <code>{deployment.id.slice(0, 8)}</code> :
           <a href={deploymentLink({ ...deployment, project_id: project.id })}><code>{deployment.id.slice(0, 8)}</code></a>}
-          {deployment.active && " (active)"}</strong>
+          {deployment.active && " (active)"}
+          {deployment.image_bytes && <small className="empty"> · {(Number(deployment.image_bytes) / 1e6).toFixed(1)} MB</small>}</strong>
         <small className="eventSource"><code>{deployment.commit_sha?.slice(0, 7) || "Manual"}</code></small>
         <DeploymentStatus status={deployment.status} />
         <div className="deploymentActions"><time dateTime={deployment.created_at}>{new Date(deployment.created_at).toLocaleString()}</time>
@@ -665,6 +708,8 @@ function Project({ project, page, detail, refreshProjects, previews }) {
       <a className={page === "metrics" ? "current" : ""} href={projectLink + "/metrics"}><ChartNoAxesCombined />Metrics</a>
     </div>
     {error && <p role="alert">{error}</p>}
+    {configurable && isLive && !project.server_id && !deploymentsPage && page !== "metrics" && !detail &&
+      <QuickLink project={project} />}
     {page === "metrics" ? <Metrics projectId={project.id} /> : id ? <>
       <a className="backLink" href={projectLink + "/deployments"}>← Deployments</a>
       <div className="tabs" aria-label="Deployment logs">
@@ -795,8 +840,9 @@ function DeploymentFeed({ deployments, error, limit }) {
 
   const active = deployments.filter(deployment => ["building", "queued"].includes(deployment.status));
   const recent = deployments.filter(deployment => !["building", "queued"].includes(deployment.status));
+  const groups = limit ? [["Recent", deployments]] : [["Active", active], ["Recent", recent]];
   return <div className="deploymentFeed">
-    {[["Active", active], ["Recent", recent]].map(([label, items]) => items.length > 0 && (
+    {groups.map(([label, items]) => items.length > 0 && (
       <section className="deploymentGroup" aria-label={label + " deployments"} key={label}>
         {!limit && <h3>{label}</h3>}
         <div className="eventColumns"><span>Project</span><span>Source</span><span>Status</span><span>Created</span></div>
@@ -857,10 +903,12 @@ function Workspace({ projects, deploymentsOnly, canCreate, scope }) {
   }, []);
 
   const visible = deployments?.filter(d => scope === "all" || (scope === "personal" ? !d.team_id : scope === d.team_id));
+  // /deployments is capped before workspace filtering.
+  const cutoff = deployments?.length === 50 ? new Date(deployments.at(-1).created_at) : null;
   if (deploymentsOnly) return <DeploymentList deployments={visible} error={error} />;
 
   return <>
-    <Catalog projects={projects} deployments={visible} canCreate={canCreate} Status={DeploymentStatus} />
+    <Catalog key={scope} projects={projects} deployments={visible} cutoff={cutoff} error={error} canCreate={canCreate} Status={DeploymentStatus} />
     {Boolean(visible?.length || error || projects.length) && <section className="workspaceDeployments" aria-labelledby="deployments-heading">
       <div className="sectionTitle"><h2 id="deployments-heading">Recent deployments</h2><a href="#deployments">View all <ArrowRight /></a></div>
       <DeploymentFeed deployments={visible} error={error} limit={5} />
@@ -874,6 +922,8 @@ function settingsPages(admin) {
     ["keys", "API keys", KeyRound, KeySettings],
     ["github", "GitHub", GitBranch, GithubSettings],
     ...(admin ? [
+      ["network", "Network", Network, NetworkSettings],
+      ["hosting", "Hosting status", Activity, HostingStatus],
       ["users", "Users", Users, AdminSettings],
       ["cloudflare", "Cloudflare Tunnel", Cloud, TunnelSettings],
       ["tailscale", "Tailscale Funnel", Network, FunnelSettings],
@@ -914,7 +964,7 @@ function Dashboard() {
   const nextTheme = theme === "dark" ? "light" : "dark";
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
-    document.querySelector('meta[name="theme-color"]').content = theme === "dark" ? "#0d1013" : "#f6f8fa";
+    document.querySelector('meta[name="theme-color"]').content = theme === "dark" ? "#0a0a0b" : "#fafafa";
   }, [theme]);
 
   async function load() {
@@ -943,8 +993,8 @@ function Dashboard() {
   return <>
     <Navigation pages={pages} projects={projects ?? []} {...{ project, teams, scope, openTeam, route, nextTheme }}
       changeTheme={() => setTheme(nextTheme)} sections={configurationSections} />
-    <main><GithubReturn />{error && <p role="alert">{error} <button onClick={load}>Retry</button></p>}
-      {route === "teams" ? <Teams teams={teams} projects={projects ?? []} reload={load} scope={scope} openTeam={openTeam} /> :
+    <main><GithubReturn />{!(admin && settings && id === "hosting") && <PowerWarning />}{error && <p role="alert">{error} <button onClick={load}>Retry</button></p>}
+      {route === "welcome" && admin ? <NetworkSettings wizard /> : route === "teams" ? <Teams teams={teams} projects={projects ?? []} reload={load} scope={scope} openTeam={openTeam} /> :
         servers ? <Servers /> : databases ? <DatabaseList projects={projects ?? []} /> : databaseId ? <DatabaseDetail key={databaseId} id={databaseId} projects={projects ?? []} /> :
         settings ? <SettingsPage pages={pages} section={id} /> : creating ? <CreateProject teams={teams} scope={scope} onCancel={() => { location.hash = "overview"; }} onCreate={async p => {
           await load();

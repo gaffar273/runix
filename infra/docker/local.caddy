@@ -1,0 +1,28 @@
+{
+	auto_https off
+	admin off
+}
+
+:4080 {
+	@foreign not host localhost 127.0.0.1
+	respond @foreign 403
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+		-Server
+	}
+	handle_path /api/* {
+		@setup path /auth/config /auth/signup
+		reverse_proxy @setup api:4000 {
+			header_up X-Runix-Local-Setup "{$LOCAL_SETUP}"
+		}
+		reverse_proxy api:4000 {
+			header_up -X-Runix-Local-Setup
+		}
+	}
+	handle {
+		root * /srv/runix/apps/web/dist
+		file_server
+	}
+}

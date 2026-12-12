@@ -10,14 +10,17 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import pg from "pg";
+import { checkV5 } from "./v5.mjs";
 import { checkTeams } from "./teams.mjs";
 
 const dir = await mkdtemp(path.join(tmpdir(), "runix-pr-"));
 const containers = [], children = [];
 const key = randomUUID(), secret = randomUUID();
 const env = { ...process.env, RUNIX_API_KEY: key, GITHUB_WEBHOOK_SECRET: randomUUID(),
+  RUNIX_TUNNEL_NETWORK: "none", RUNIX_CLOUDFLARED_IMAGE: "runix-test-share-" + randomUUID(),
   RUNIX_BASE_DOMAIN: "localhost", RUNIX_MODE: "public", RUNIX_JANITOR_INTERVAL_HOURS: "0",
   GIT_CONFIG_GLOBAL: path.join(dir, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1" };
+env.RUNIX_TAILSCALE_IMAGE = env.RUNIX_CLOUDFLARED_IMAGE;
 const docker = (...args) => execFileSync("docker", args, { encoding: "utf8" }).trim();
 function service(image, port, ...args) {
   const id = docker("run", "--rm", "-d", "-p", "127.0.0.1::" + port, ...args, image);
@@ -62,9 +65,9 @@ function webhook(data, expected = 202, delivery = randomUUID(), event = "pull_re
     "x-github-event": event, "x-github-delivery": delivery,
     "x-hub-signature-256": "sha256=" + createHmac("sha256", signingKey).update(JSON.stringify(data)).digest("hex") });
 }
-function site(slug) {
+function site(slug, hostname = slug + ".localhost") {
   return new Promise((resolve, reject) => {
-    const request = http.get({ host: "127.0.0.1", port: env.PROXY_PORT, headers: { Host: slug + ".localhost" } }, res => {
+    const request = http.get({ host: "127.0.0.1", port: env.PROXY_PORT, headers: { Host: hostname } }, res => {
       let body = "";
       res.on("data", chunk => { body += chunk; });
       res.on("end", () => resolve(res.statusCode === 200 ? body : res.statusCode));
@@ -108,6 +111,7 @@ try {
   start("api");
   await until(() => api("/health").catch(() => false));
   console.log("Test API ready");
+  await api("/auth/signup", "POST", { email: "local@example.test", password: randomUUID() }, 403, { Authorization: "" });
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { format: "pem", type: "pkcs8" } });
   await db.query("INSERT INTO settings(key,value) VALUES('github_app',$1)", [{ id: 1, privateKey, webhookSecret: secret }]);
   await db.query("INSERT INTO github_installations(id,account_login,account_type) VALUES(42,'test','User')");
@@ -180,6 +184,7 @@ try {
   await api("/projects/" + parent.id, "DELETE", undefined, 204);
   await until(async () => !await preview() && await site(alternate.slug) === 404);
   assert.deepEqual((await api("/projects")).map(row => row.id), [occupied.id]);
+  await checkV5({ api, env, key, dir, git, site, until, webhook, docker });
   console.log("Preview lifecycle complete, checking team access");
   await checkTeams(api, key, async () => {
     await webhook(event("opened"));

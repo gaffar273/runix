@@ -23,22 +23,15 @@ case "${1:-api}" in
       mv "$PG_SECRET.tmp" "$PG_SECRET"
       mv "$SECRETS.tmp" "$SECRETS"
       echo "Runix: created new secrets."
-      first=1
-    else
-      first=0
     fi
-    . "$SECRETS"
     case "${RUNIX_MODE:-lan}" in
       public|tunnel) dashboard="https://${RUNIX_BASE_DOMAIN:-localhost}" ;;
       *) port="${RUNIX_HTTP_PORT:-80}"; [ "$port" = 80 ] && port="" || port=":$port"
          dashboard="http://${RUNIX_BASE_DOMAIN:-localhost}$port" ;;
     esac
     echo "Runix dashboard: $dashboard (mode: ${RUNIX_MODE:-lan})"
-    if [ "$first" = 1 ]; then
-      echo "Setup key (asked once, to create the admin account): $RUNIX_API_KEY"
-    else
-      echo "Show the setup key with: docker compose exec api setup-key"
-    fi
+    # The setup key remains a root credential. Keep it out of persistent Docker logs.
+    echo "Show the setup key with: docker compose --env-file runix.env exec api setup-key"
     exit 0
     ;;
   api|worker|proxy)
