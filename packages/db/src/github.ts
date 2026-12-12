@@ -101,16 +101,18 @@ export async function installationToken(installationId: number) {
  * owner. Null when GitHub is not connected or no installation covers that owner (public repos
  * still clone without one).
  */
-export async function repoToken(repoUrl: string, userId: string | null) {
+export async function repoToken(repoUrl: string, userId: string | null, projectId: string) {
   const name = githubRepo(repoUrl);
   if (!name || !await getGithubApp()) return null;
-  // A project only uses installations its owner proved access to; projects from before
-  // accounts existed (no owner) may use any.
+  // Stop borrowing the creator's installation if they no longer manage the project.
+  // Unowned projects created with the root key can use any matching installation.
   const { rows } = await db.query(
     `SELECT i.id FROM github_installations i
      WHERE lower(i.account_login) = $1 AND ($2::uuid IS NULL OR EXISTS (
-       SELECT 1 FROM github_installation_users u WHERE u.installation_id = i.id AND u.user_id = $2))
-     ORDER BY i.created_at`, [name.split("/")[0], userId]);
+       SELECT 1 FROM github_installation_users u
+       JOIN project_access a ON a.user_id=u.user_id AND a.project_id=$3
+       WHERE u.installation_id=i.id AND u.user_id=$2 AND a.role IN ('owner','admin')))
+     ORDER BY i.created_at`, [name.split("/")[0], userId, projectId]);
   for (const { id } of rows) {
     try {
       return await installationToken(Number(id));

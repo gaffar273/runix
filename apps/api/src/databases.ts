@@ -11,7 +11,7 @@ import { canAccessProject, USER_LIMITS, type Caller } from "./auth.js";
 /**
  * One-click databases (Postgres, MySQL, MariaDB, Redis, MongoDB), links that put their connection
  * URL into a project's environment, and backups. Every account sees and changes only its own
- * databases and backup destinations, like projects; the root key sees all.
+ * databases and backup destinations; the root key sees all.
  */
 
 const NAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -266,7 +266,7 @@ export function registerDatabases(app: FastifyInstance) {
   } }, async (req, reply) => {
     const database = await load(req, reply);
     if (!database) return;
-    // Only into the caller's own projects: a link hands out the database's password.
+    // Only link to projects the caller manages. The app receives the database password.
     if (!await canAccessProject(req.caller, req.body.projectId)) return reply.code(404).send({ error: "Project not found" });
     const envVar = req.body.envVar || ENGINES[database.engine].envVar;
     const { rows: [project] } = await db.query("SELECT env_vars, server_id FROM projects WHERE id = $1", [req.body.projectId]);

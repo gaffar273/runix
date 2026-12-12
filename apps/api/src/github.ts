@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { appJwt, db, getGithubApp, github, GithubError, githubRepo, installationToken, saveGithubApp } from "@runix/db";
 import { enqueueDeployment, createRedisClient } from "@runix/queue";
+import { pullRequest } from "./previews.js";
 import { requireAdmin, type Caller } from "./auth.js";
 
 type Push = {
@@ -65,6 +66,12 @@ export function registerGithub(app: FastifyInstance, redis: ReturnType<typeof cr
         if (action === "deleted" && installation?.id) await db.query("DELETE FROM github_installations WHERE id = $1", [installation.id]);
         return reply.code(204).send();
       }
+      if (event === "pull_request") {
+        const status = await pullRequest(req.body, req.headers["x-github-delivery"],
+          signedBy(githubApp?.webhookSecret, req.body, signature), redis, req.log);
+        if (status === 400) return reply.code(400).send({ error: "Invalid pull request delivery" });
+        return reply.code(status).send(status === 202 ? { accepted: true } : undefined);
+      }
       if (event !== "push") return reply.code(204).send();
 
       let push: Push;
@@ -82,7 +89,7 @@ export function registerGithub(app: FastifyInstance, redis: ReturnType<typeof cr
         return reply.code(400).send({ error: "Invalid push delivery" });
       }
 
-      const projects = await db.query("SELECT id, repo_url FROM projects WHERE branch = $1", [push.ref.slice(11)]);
+      const projects = await db.query("SELECT id, repo_url FROM projects WHERE branch = $1 AND preview_number IS NULL", [push.ref.slice(11)]);
       for (const project of projects.rows) {
         if (githubRepo(project.repo_url) !== name.toLowerCase()) continue;
         const result = await db.query(

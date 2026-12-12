@@ -79,8 +79,8 @@ export function GithubSettings() {
       callback_urls: [origin + "/"],
       request_oauth_on_install: true,
       public: true,
-      default_permissions: { contents: "read", metadata: "read" },
-      default_events: ["push"],
+      default_permissions: { contents: "read", metadata: "read", pull_requests: "write" },
+      default_events: ["push", "pull_request"],
     };
     const nonce = crypto.randomUUID();
     sessionStorage.setItem(stateKey, JSON.stringify({ nonce, kind: "manifest" }));
@@ -111,7 +111,7 @@ export function GithubSettings() {
   if (!data.app) return <form className="card editor" onSubmit={createApp}>
     <h2>GitHub</h2>
     <p className="empty">Create a GitHub App for this Runix server. It lets you pick repositories from a list, deploy
-      private ones, and deploy on every push without setting up webhooks. GitHub asks you to confirm, then you choose
+      private ones, and deploy on every push. Pull request write access lets Runix post preview links. GitHub asks you to confirm, then you choose
       which repositories Runix may read.</p>
     <label>Organization <small className="empty">(optional: leave empty to create the app on your personal account)</small>
       <input name="org" placeholder="my-company" pattern="[A-Za-z0-9-]+" /></label>

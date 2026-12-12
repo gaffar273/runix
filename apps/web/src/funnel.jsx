@@ -32,7 +32,7 @@ export function FunnelSettings() {
     try {
       const [funnel, list] = await Promise.all([api("/admin/tailscale"), api("/projects")]);
       setData(funnel);
-      setProjects(list.filter(p => !p.server_id));
+      setProjects(list.filter(p => !p.server_id && !p.preview_number && ["owner", "admin"].includes(p.role)));
     } catch (err) { setError(err.message); }
   }
   useEffect(() => { if (isAdmin) load(); }, [isAdmin]);

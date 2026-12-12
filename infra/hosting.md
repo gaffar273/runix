@@ -181,9 +181,26 @@ A project can also be served at your own domains. In the dashboard, open the pro
 
 The first visit to the dashboard asks for the admin account and the setup key (`RUNIX_API_KEY` from `/srv/runix/.env`, also in `/root/runix-credentials.txt`), so nobody else can claim a fresh server. Projects, API keys and GitHub connections made before accounts existed move to that admin.
 
-Each account sees and changes only its own projects, deployments, logs, domains and API keys. Admins also see Settings → Users, where they make other accounts admins and turn sign-ups on or off. Sign-ups are off by default: with them on, anyone with the link can create an account and run code on the server. Accounts that are not admins get at most 10 projects with up to 1 GB of memory and 1 CPU each (`RUNIX_USER_MAX_PROJECTS`, `RUNIX_USER_MAX_MEMORY_MB`, `RUNIX_USER_MAX_CPU`). Apps run in Docker containers with those limits, but containers share the server's kernel: give accounts only to people you would let run programs on it.
+Projects start personal unless you choose a team. API keys belong to your account and follow your current permissions. Server admins also see Settings → Users, where they make other accounts admins and turn sign-ups on or off. Sign-ups are off by default: with them on, anyone with the link can create an account and run code on the server. Accounts that are not admins get at most 10 projects with up to 1 GB of memory and 1 CPU each (`RUNIX_USER_MAX_PROJECTS`, `RUNIX_USER_MAX_MEMORY_MB`, `RUNIX_USER_MAX_CPU`). Apps run in Docker containers with those limits, but containers share the server's kernel: give accounts only to people you would let run programs on it.
 
 `RUNIX_API_KEY` stays a root key: it sees every project, and Caddy uses it for its certificate check. Keep it secret.
+
+### Teams and roles
+
+Open **Teams** to create a team and add existing Runix accounts by email. Membership takes effect immediately. Runix sends no email. Open the workspace switcher next to Runix to view all accessible projects, only personal projects or a specific team. **Ctrl+K** or **⌘K** finds a page or project.
+
+| Role | Access |
+| --- | --- |
+| Viewer | View project URLs, deployment status, commit IDs and metrics. Configuration, error details and logs stay private. |
+| Developer | Also deploy, upload, roll back, cancel builds and read build and runtime logs. |
+| Admin | Also create, configure and delete projects, manage domains and previews, and manage developers and viewers. |
+| Owner | Also appoint and remove admins, rename the team and delete an empty team. The account that creates a team is its owner. |
+
+Team roles apply only to that team. A team admin has no extra server privileges. Server admins need membership to access team projects through their accounts. The server root key retains full access.
+
+Choose the team in **New project** or use **Teams → Projects → Move to team** for a personal project. Its PR previews follow it. Only the original creator who owns the team can move a project back to personal. The original account still carries the project quota. Removing that account from the team ends its project access. Runix uses the creator's GitHub App installation for private clones only while they manage the project.
+
+Treat developers and admins as trusted operators. Code they deploy can read app secrets, including linked database credentials. Admins can also read configuration directly. Databases, backups and GitHub connections remain account resources. Review credentials before sharing a project and rotate them when necessary after removing a member.
 
 ## Deploying from a computer (CLI)
 
@@ -332,7 +349,7 @@ project, tests deployment failure and rollback, and deletes the project afterwar
 
 ## Databases and backups
 
-**Databases** in the sidebar creates PostgreSQL (16, 17, 18), MySQL 8.4, MariaDB (10.11, 11.4), Redis (7, 8) and MongoDB (7.0, 8.0) servers with one click. Each is a container from the official image with a random password, a memory limit (512 MB unless you choose otherwise) and its data in a Docker volume named after it (`runix-db-<install>-<id>-data`). Containers and volumes carry the install's ID label like everything else Runix creates, so two installs on one Docker engine keep their databases apart, and the cleanup job leaves them alone. Containers restart with Docker after a reboot. **Restart** recreates the container on the same volume: the data stays. **Delete** removes the container, the volume and the links; backup files stay where they are. An account sees and changes only its own databases; accounts that are not admins get up to 5 (`RUNIX_USER_MAX_DATABASES`) within their memory limit.
+**Databases** in the top navigation creates PostgreSQL (16, 17, 18), MySQL 8.4, MariaDB (10.11, 11.4), Redis (7, 8) and MongoDB (7.0, 8.0) servers with one click. Each is a container from the official image with a random password, a memory limit (512 MB unless you choose otherwise) and its data in a Docker volume named after it (`runix-db-<install>-<id>-data`). Containers and volumes carry the install's ID label like everything else Runix creates, so two installs on one Docker engine keep their databases apart, and the cleanup job leaves them alone. Containers restart with Docker after a reboot. **Restart** recreates the container on the same volume: the data stays. **Delete** removes the container, the volume and the links; backup files stay where they are. An account sees and changes only its own databases; accounts that are not admins get up to 5 (`RUNIX_USER_MAX_DATABASES`) within their memory limit.
 
 **Linking.** On a database's page, pick one of your projects and **Link**. From its next deployment the app gets the database's connection URL in an environment variable: `DATABASE_URL` for PostgreSQL, MySQL and MariaDB, `REDIS_URL` for Redis, `MONGODB_URL` for MongoDB, or a name you type (needed when a project links two databases). The project's Environment variables page lists the linked variables by name; the URL itself is never written to build logs or stored in the image. A project variable cannot use a linked name. Redeploy after linking or unlinking. Rollbacks and serverless wake-ups get the linked variables too.
 
@@ -349,6 +366,18 @@ These backups cover the databases you create here. Runix's own database (project
 An admin opens Settings → GitHub and clicks **Create GitHub App** (optionally for an organization). GitHub shows the app it is about to create; confirm it, and Runix stores its credentials. Then each account clicks **Add GitHub account or organization**, picks the repositories Runix may read, and comes back signed in. From then on New project lists those repositories, private ones included, and every push to a project's branch deploys it: the app delivers pushes itself, so no webhook is set up per repository. Runix clones with a one-hour installation token sent as an HTTP header; it is never stored in a URL or on disk.
 
 GitHub must reach `https://<base-domain>/webhooks/github` for pushes to arrive. An account can only use installations it proved access to by signing in with GitHub. To add or remove repositories later, use **Choose repositories** next to the account. If you installed the app on GitHub directly, **Sync from GitHub** links it.
+
+### Pull request previews
+
+In **Configuration → Webhooks**, turn on **Deploy pull requests** for a GitHub project. This is off by default. The API also accepts `PATCH /projects/<id>/config` with `{"previewsEnabled":true}`.
+
+New Runix GitHub Apps request **Pull requests → Read and write** and subscribe to **Pull request** events. For an existing app, edit its **Permissions & events** on GitHub, select the same permission and event, save, and approve the permission change for the installation. The project owner needs to link that installation in Settings → GitHub. A manual repository webhook can also subscribe to **Pull requests** alongside pushes. Only GitHub App deliveries enable PR comments.
+
+Open a PR from the same repository into the project's configured branch, or push a new commit to an open PR. Runix checks out the exact head commit and gives the PR a project such as `pr-12-weather.<base-domain>`. Long or occupied names get a hash suffix. Check the preview URL and deployment logs under Webhooks. The GitHub App posts a link once the preview is live. A failed update leaves the last successful version serving. A failed comment retries after five minutes.
+
+Only enable this for repositories with trusted contributors. Anyone who can push a branch there can run code on this server. Runix skips forks. Preview URLs have the same visibility as regular app URLs, including for private repositories. Use wildcard DNS and keep production cookies scoped to the production host. Previews share the host and app network. Each gets separate deployment history and Compose volumes, and counts toward the account's project limit. It starts with the parent's server, mode, port, Compose service, health check and resource limits. Runix omits production variables, linked databases, custom commands and custom domains. Keep build instructions in the repository.
+
+Closing or merging the PR, changing its target away from the tracked branch, turning previews off or deleting the parent schedules cleanup of the preview, including its volumes. Reopening the PR builds it again. Runix checks for cleanup every five seconds and retries if the server is unavailable.
 
 ### Without the GitHub App
 
