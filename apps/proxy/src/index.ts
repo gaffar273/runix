@@ -8,7 +8,7 @@ import { baseDomain, domainKey, projectSlug, redirectEntry, wwwCounterpart } fro
 import path from "node:path";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { db, loadInstanceId } from "@runix/db";
-import { createRedisClient } from "@runix/queue";
+import { createRedisClient, recordEvent, requestPath } from "@runix/queue";
 
 const PROXY_PORT = Number(process.env.PROXY_PORT) || 8080;
 // Loopback behind Caddy on a host install; 0.0.0.0 when Runix runs in Docker and Caddy is another container.
@@ -43,8 +43,8 @@ function forwardedHeaders(req: http.IncomingMessage) {
 }
 
 type RouteTarget =
-  | { type: "server"; host: string; port: number }
-  | { type: "static"; staticDir: string };
+  | { type: "server"; host: string; port: number; projectId: string }
+  | { type: "static"; staticDir: string; projectId: string };
 
 const MIME_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -233,11 +233,11 @@ async function startProxy() {
       try {
         const target = JSON.parse(cached);
         if (target?.type === "serverless") return serverlessRoute(slug, target);
-        if (target?.verifiedBy === proxyInstance && target.type === "server" && typeof target.host === "string" &&
+        if (target?.projectId && target.verifiedBy === proxyInstance && target.type === "server" && typeof target.host === "string" &&
             Number.isInteger(target.port) && target.port > 0 && target.port <= 65535) {
           return target;
         }
-        if (target?.type === "static" && typeof target.staticDir === "string" && path.isAbsolute(target.staticDir)) {
+        if (target?.projectId && target.type === "static" && typeof target.staticDir === "string" && path.isAbsolute(target.staticDir)) {
           return target;
         }
       } catch {
@@ -246,7 +246,7 @@ async function startProxy() {
     }
 
     const result = await db.query(
-      `SELECT p.deployment_mode, d.id, d.container_name, d.port, d.static_dir, d.status
+      `SELECT p.id AS project_id, p.deployment_mode, d.id, d.container_name, d.port, d.static_dir, d.status
        FROM projects p
        LEFT JOIN deployments d ON p.active_deployment_id = d.id
        WHERE p.slug = $1 AND p.server_id IS NULL`,
@@ -258,7 +258,7 @@ async function startProxy() {
     if (!deployment || deployment.status !== "live") return null;
 
     if (deployment.static_dir) {
-      const target = { type: "static" as const, staticDir: deployment.static_dir };
+      const target = { type: "static" as const, staticDir: deployment.static_dir, projectId: deployment.project_id };
       await redis.set(routeKey(slug), JSON.stringify({ ...target, version: 2 }), { EX: CACHE_TTL_SEC, NX: true }).catch(() => {});
       return target;
     }
@@ -268,7 +268,7 @@ async function startProxy() {
       await db.query("UPDATE deployments SET port = $1 WHERE id = $2 AND container_name = $3 AND port IS NOT DISTINCT FROM $4",
         [port, deployment.id, deployment.container_name, deployment.port]);
     }
-    const target = { type: "server" as const, host: appHost(deployment.container_name), port };
+    const target = { type: "server" as const, host: appHost(deployment.container_name), port, projectId: deployment.project_id };
     const verified = JSON.stringify({ ...target, version: 2, id: deployment.id, verifiedBy: proxyInstance });
     // A deployment or rollback may have published a newer route during docker inspect.
     await redis.eval("if (redis.call('get',KEYS[1]) or '') == ARGV[1] then return redis.call('set',KEYS[1],ARGV[2],'EX',ARGV[3]) end",
@@ -277,6 +277,7 @@ async function startProxy() {
   }
 
   const server = http.createServer(async (req, res) => {
+    const started = performance.now();
     let answer: HostAnswer;
     try {
       answer = await resolveHost(req.headers.host);
@@ -301,10 +302,21 @@ async function startProxy() {
       return;
     }
 
-    const started = performance.now();
+    let route: RouteTarget | null = null;
     let countRequest = true;
     res.once("close", () => {
       if (!countRequest || !redis.isReady) return;
+      if (route) {
+        const status = res.writableFinished ? res.statusCode : 499;
+        const latency = Math.round((performance.now() - started) * 100) / 100;
+        const level = status >= 500 ? "error" : status >= 400 ? "warn" : "info";
+        const time = Date.now();
+        recordEvent(redis, route.projectId, "access", { time, level, source: "http", status,
+          method: req.method, latency, text: requestPath(req.url ?? "/") });
+        recordEvent(redis, route.projectId, "proxy", { time, level, source: "route", status,
+          text: hostnameOf(req.headers.host) + " → " + (route.type === "static" ? "static site" : "container") +
+            (status === 502 ? " · upstream unavailable" : "") });
+      }
       const latencyKey = `runix:metrics:latency:${slug}`;
       const metrics = redis.multi().incr(`runix:metrics:req:${slug}`);
       if (res.statusCode >= 500 && res.statusCode < 600) metrics.incr(`runix:metrics:err:${slug}`);
@@ -312,7 +324,7 @@ async function startProxy() {
         .lTrim(latencyKey, 0, 49).exec().catch(() => {});
     });
     try {
-      const target = await resolveRoute(slug);
+      const target = route = await resolveRoute(slug);
       if (res.destroyed) return;
       if (!target) {
         countRequest = false;

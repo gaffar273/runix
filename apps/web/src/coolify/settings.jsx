@@ -3,7 +3,7 @@
 // React port with Runix routes and permissions. See public/LICENSE.coolify.
 import React, { useId, useState } from "react";
 import { Activity, ArrowLeft, ChartNoAxesCombined, Check, ChevronDown, Copy, Cpu, Eye, GitBranch, Globe,
-  History, Server, Settings2, TriangleAlert, Variable, Webhook } from "lucide-react";
+  History, ScrollText, Server, Settings2, TriangleAlert, Variable, Webhook } from "lucide-react";
 import { copyTextToClipboard } from "./clipboard.js";
 
 export function SettingsSection({ title, actions, id, className = "", collapsible = false, children }) {
@@ -47,6 +47,7 @@ export function projectPages(project) {
     ],
     [
       [base + "/deployments", "Deployments", History],
+      project.role !== "viewer" && [base + "/logs", "Logs", ScrollText],
       [base + "/metrics", "Metrics", ChartNoAxesCombined],
     ],
     canConfigure && [
@@ -64,7 +65,7 @@ export function projectPages(project) {
 
 export function currentProjectPage(pages, route) {
   return pages.find(item => item.path === route ||
-    (item.path.endsWith("/deployments") && route.startsWith(item.path + "/"))) ?? pages[0];
+    (/\/(deployments|logs)$/.test(item.path) && route.startsWith(item.path + "/"))) ?? pages[0];
 }
 
 export function sectionPages(base, sections) {

@@ -45,6 +45,13 @@ export async function checkTeams(api, setupKey, openPreview) {
   await dev.call("/projects", "POST", body, 403);
   const shared = await admin.call("/projects", "POST", body, 201);
   const route = "/projects/" + shared.id;
+  await viewer.call(route + "/logs/access", "GET", undefined, 403);
+  await viewer.call(route + "/logs/proxy", "GET", undefined, 403);
+  await outsider.call(route + "/logs/access", "GET", undefined, 404);
+  await admin.call(route + "/logs/server", "GET", undefined, 403);
+  await admin.call("/admin/host-metrics", "GET", undefined, 403);
+  const hardware = await outsider.call("/admin/host-metrics");
+  assert(hardware.memory.total > 0 && hardware.cpu.perCore.length > 0);
   await admin.call(route + "/config", "PATCH", { envVars: { SECRET: "team" } });
   await dev.call(route + "/config", "GET", undefined, 403);
   await dev.call(route + "/env", "PATCH", { set: { BAD: "value" } }, 403);

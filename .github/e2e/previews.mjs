@@ -190,6 +190,27 @@ try {
     await webhook(event("opened"));
     await until(async () => await site("pr-12-team-site") === "first");
   });
+  const name = "runix-log-test-" + randomUUID();
+  containers.push(docker("run", "--rm", "-d", "--name", name, "--network", "none", "redis:7-alpine",
+    "sh", "-c", "echo runtime-ready; echo runtime-warning >&2; sleep 90"));
+  const logsProject = await api("/projects", "POST", { name, slug: name }, 201);
+  const release = randomUUID();
+  await db.query("INSERT INTO deployments (id,project_id,status,container_name) VALUES ($1,$2,'live',$3)",
+    [release, logsProject.id, name]);
+  await db.query("UPDATE projects SET active_deployment_id=$1 WHERE id=$2", [release, logsProject.id]);
+  const stream = await fetch("http://127.0.0.1:" + env.API_PORT + "/deployments/" + release + "/runtime-logs?format=json", {
+    signal: AbortSignal.timeout(10000), headers: { Authorization: "Bearer " + key },
+  });
+  assert.equal(stream.status, 200);
+  let output = "";
+  for await (const chunk of stream.body.pipeThrough(new TextDecoderStream())) {
+    output += chunk;
+    if (output.includes("runtime-ready") && output.includes("runtime-warning")) break;
+  }
+  assert.match(output, /"source":"stdout","text":"runtime-ready"/);
+  assert.match(output, /"source":"stderr","text":"runtime-warning"/);
+  assert.match(output, /"time":\d{13}/);
+  console.log("PASS: timestamped Docker stdout and stderr");
   console.log("PASS: signed PR lifecycle, pinned Git commits, isolated production, one preview comment, cleanup");
 } catch (error) {
   console.error(logs);

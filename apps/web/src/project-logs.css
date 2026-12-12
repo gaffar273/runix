@@ -1,0 +1,76 @@
+/* Adapted from Coolify d79e91c resources/css/app.css (Apache-2.0).
+   Runix theme, toolbar breakpoints and HTTP columns. See NOTICE.coolify. */
+.projectLogs .application-settings-section-body.editor { display: block; padding: 0 14px 14px; }
+.projectLogs .tabs { margin: 0; padding-top: 5px; }
+.projectLogs .tabs button:focus-visible { outline-offset: -2px; }
+.projectLogs .actions { max-width: 100%; }
+.projectLogs select { padding: 5px 9px; width: auto; max-width: 100%; font-size: 13px; }
+.logContext, .logFilters, .runtime-log-toolbar, .logTools, .logFoot {
+  display: flex; flex-wrap: wrap; min-width: 0; gap: 8px; align-items: center;
+}
+.logContext, .logFoot { justify-content: space-between; padding: 12px 0; color: var(--color-fg-dim); font-size: 13px; }
+.runtime-log-panel {
+  display: flex; min-width: 0; flex-direction: column; border-radius: 8px;
+  background: var(--color-panel); box-shadow: 0 0 0 1px var(--color-hairline);
+  container-type: inline-size;
+}
+.runtime-log-toolbar, .logFilters {
+  padding: 9px 12px; border-bottom: 1px solid var(--color-hairline);
+}
+.logFilters { background: var(--card-bg); }
+.logTools { gap: 4px; }
+.runtime-log-panel .runtime-log-icon-button {
+  display: inline-flex; flex-shrink: 0; width: 32px; height: 32px; padding: 0;
+  border-radius: 6px; background: transparent; border: none; color: var(--color-fg-dim);
+}
+.runtime-log-panel .runtime-log-icon-button:hover { background: var(--color-raised); color: var(--color-fg); }
+.runtime-log-panel .runtime-log-icon-button[aria-pressed=true] { color: var(--color-brand-light); background: var(--tinted); }
+.projectLogs .logs-viewer-search { position: relative; flex: 1 1 180px; display: flex; align-items: center; min-width: 0; }
+.logs-viewer-search .lucide { position: absolute; left: 10px; color: var(--color-fg-faint); }
+.projectLogs .logs-viewer-search input { width: 100%; font-size: 13px; padding: 6px 10px 6px 32px; }
+.logStatus { display: flex; align-items: center; gap: 7px; margin-left: auto; font-size: 12px; color: var(--color-fg-dim); }
+.logStatus::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.logStatus[data-state=Streaming]::before { background: var(--color-success); }
+.logStatus[data-state=Paused]::before { background: var(--color-warning); }
+.logStatus[data-state=Disconnected]::before, .logLine[data-level=error] .logBadge { background: var(--color-error); color: var(--color-panel); }
+.logNotice { color: var(--color-warning); padding: 10px 14px; }
+.runtime-log-viewport {
+  height: clamp(280px, 45vh, 680px); min-height: 200px; overflow: auto;
+  background: var(--color-surface); padding-block: 6px; scrollbar-gutter: stable;
+  font: 12.5px/1.65 ui-monospace, "Cascadia Code", Consolas, monospace;
+}
+.runtime-log-panel:fullscreen { border-radius: 0; }
+.runtime-log-panel:fullscreen .runtime-log-viewport { flex: 1; }
+.logLine {
+  display: flex; align-items: baseline; gap: 12px; padding: 4px 13px;
+  min-width: 100%; width: max-content; color: var(--color-fg);
+}
+.logLine:hover { background: var(--color-raised); }
+.logLine time, .logLatency { color: var(--color-fg-faint); flex-shrink: 0; }
+.logLine b { color: var(--color-success); }
+.logLine strong { color: var(--chart-live); font-weight: 550; min-width: 6ch; }
+.logBadge { background: var(--color-selected); color: var(--color-fg-dim); text-transform: uppercase;
+  border-radius: 4px; padding-inline: 5px; font-size: 11px; }
+.logLine[data-level=warn] :is(b,.logText) { color: var(--color-warning); }
+.logLine[data-level=error] :is(b,.logText) { color: var(--color-error); }
+.logText { flex: 1; white-space: pre; }
+.wrap .logLine { width: 100%; }
+.wrap .logText { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.logFoot { border-top: 1px solid var(--color-hairline); padding: 8px 12px; font-size: 12px; }
+.logWaiting, .logEmpty { text-align: center; padding: 42px 12px; color: var(--color-fg-dim); }
+.logEmpty h3 { margin: 10px 0 4px; color: var(--color-fg); }
+.logEmpty p { margin: 0 0 12px; }
+.logEmpty > svg { width: 26px; height: 26px; }
+.logEmpty a { color: var(--color-brand-light); }
+@container (max-width: 580px) {
+  .runtime-log-toolbar { justify-content: space-between; }
+  .projectLogs .logs-viewer-search { flex-basis: 100%; order: 3; }
+  .logFilters select { flex: 1 1 112px; }
+  .runtime-log-viewport { font-size: 12px; }
+  .logLine { gap: 7px; padding-inline: 9px; }
+  .wrap .logLine { flex-wrap: wrap; border-bottom: 1px solid var(--color-hairline); }
+  .wrap .logText { order: 1; flex-basis: 100%; }
+  .logLatency { margin-left: auto; }
+  .runtime-log-toolbar, .logFilters { padding: 8px; }
+  .logTools { gap: 1px; }
+}

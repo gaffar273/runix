@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { Resolver } from "node:dns/promises";
 import type { FastifyInstance } from "fastify";
 import { db } from "@runix/db";
-import type { createRedisClient } from "@runix/queue";
+import { recordEvent, type createRedisClient } from "@runix/queue";
 import { baseDomain, domainKey, normalizeCustomDomain, projectSlug, runixMode, wwwCounterpart } from "@runix/shared/domain";
 import { tunnelId } from "./tunnel.js";
 
@@ -66,14 +66,16 @@ export function registerDomains(app: FastifyInstance, redis: ReturnType<typeof c
     const hostname = (req.query.domain || "").toLowerCase();
     const slug = projectSlug(hostname);
     const result = slug
-      ? await db.query("SELECT 1 FROM projects WHERE slug = $1 AND server_id IS NULL", [slug])
-      : await db.query("SELECT 1 FROM domains d JOIN projects p ON p.id=d.project_id WHERE p.server_id IS NULL AND hostname = $1 AND verified_at IS NOT NULL", [hostname]);
-    if (result.rowCount) return reply.code(200).send();
+      ? await db.query("SELECT id FROM projects WHERE slug = $1 AND server_id IS NULL", [slug])
+      : await db.query("SELECT p.id FROM domains d JOIN projects p ON p.id=d.project_id WHERE p.server_id IS NULL AND hostname = $1 AND verified_at IS NOT NULL", [hostname]);
     // The www/apex counterpart of a verified domain that redirects it gets a certificate too.
-    const counterpart = slug ? null : wwwCounterpart(hostname);
+    const counterpart = slug || result.rowCount ? null : wwwCounterpart(hostname);
     const redirect = counterpart && await db.query(
-      "SELECT 1 FROM domains d JOIN projects p ON p.id=d.project_id WHERE p.server_id IS NULL AND hostname = $1 AND verified_at IS NOT NULL AND redirect_www", [counterpart]);
-    return reply.code(redirect && redirect.rowCount ? 200 : 403).send();
+      "SELECT p.id FROM domains d JOIN projects p ON p.id=d.project_id WHERE p.server_id IS NULL AND hostname = $1 AND verified_at IS NOT NULL AND redirect_www", [counterpart]);
+    const owner = result.rows[0] || (redirect && redirect.rows[0]);
+    if (owner) recordEvent(redis, owner.id, "proxy", { time: Date.now(), level: "info", source: "tls",
+      text: "Approved certificate request for " + hostname });
+    return reply.code(owner ? 200 : 403).send();
   });
 
   /**

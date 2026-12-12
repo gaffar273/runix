@@ -94,7 +94,7 @@ export async function activateDeployment(redis: ReturnType<typeof createRedisCli
       await syncProxy(client);
     } else {
       const key = `runix:route:${project.slug}`;
-      const value = JSON.stringify({ version: 2, id: deploymentId, type: project.deployment_mode,
+      const value = JSON.stringify({ version: 2, id: deploymentId, projectId, type: project.deployment_mode,
         ...(container ? { port: container.port } : { staticDir }) });
       published = { key, value };
       await redis.set(key, value, { EX: 300 });

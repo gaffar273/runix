@@ -281,11 +281,16 @@ as_runix "npm run migrate --silent"
 info "Database ready and migrated"
 
 step "Starting Runix services"
+install -d -m 755 /usr/local/lib/runix-journal
+install -m 644 "$DIR/infra/journal.mjs" "$DIR/apps/api/src/service-events.ts" /usr/local/lib/runix-journal/
+install -m 644 "$DIR/infra/runix-journal.service" /etc/systemd/system/
 install -m 644 "$DIR/infra/runix@.service" /etc/systemd/system/runix@.service
 if [ "$DIR" != /srv/runix ]; then
   sed -i "s#/srv/runix#${DIR}#g" /etc/systemd/system/runix@.service
 fi
 systemctl daemon-reload
+systemctl enable runix-journal >/dev/null 2>&1
+systemctl restart runix-journal
 systemctl enable runix@api runix@worker runix@proxy >/dev/null 2>&1
 # restart, not start: a rerun must pick up the new code.
 systemctl restart runix@api runix@worker runix@proxy

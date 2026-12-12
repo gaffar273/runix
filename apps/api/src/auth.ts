@@ -22,7 +22,7 @@ export const USER_LIMITS = {
 export type Caller = { id: string | null; admin: boolean; root: boolean };
 
 declare module "fastify" {
-  interface FastifyRequest { caller: Caller; projectRole?: Role }
+  interface FastifyRequest { caller: Caller; projectRole?: Role; credentialHash?: string }
 }
 
 export async function hashPassword(password: string) {
@@ -66,7 +66,7 @@ function recordFailure(key: string) {
 
 const PUBLIC = new Set(["GET /health", "POST /webhooks/github", "GET /auth/config", "POST /auth/login", "POST /auth/signup",
   "GET /internal/instance"]);
-const PROJECT_ROUTES = new Set(["/projects/:id", "/projects/:id/rollback", "/projects/:id/config", "/projects/:id/deployments",
+const PROJECT_ROUTES = new Set(["/projects/:id", "/projects/:id/logs/:source", "/projects/:id/rollback", "/projects/:id/config", "/projects/:id/deployments",
   "/projects/:id/metrics", "/projects/:id/uploads", "/projects/:id/domains", "/projects/:id/domains/:hostname",
   "/projects/:id/databases", "/projects/:id/team", "/projects/:id/share", "/projects/:id/env"]);
 const DEPLOYMENT_ROUTES = new Set(["/deployments/:id", "/deployments/:id/logs", "/deployments/:id/cancel", "/deployments/:id/runtime-logs"]);
@@ -137,6 +137,7 @@ export function registerAuth(app: FastifyInstance) {
     }
     if (token) {
       const hash = digest(token);
+      req.credentialHash = hash.toString("hex");
       if (root && timingSafeEqual(root, hash)) {
         req.caller = { id: null, admin: true, root: true };
       } else {
@@ -159,7 +160,7 @@ export function registerAuth(app: FastifyInstance) {
         return reply.code(404).send({ error: deployment ? "Deployment not found" : "Project not found" });
       }
       const minimum = ["/projects/:id/metrics", "/projects/:id/deployments", "/deployments/:id"].includes(route)
-        ? "viewer" : deployment || ["/projects/:id/rollback", "/projects/:id/uploads"].includes(route)
+        ? "viewer" : deployment || ["/projects/:id/logs/:source", "/projects/:id/rollback", "/projects/:id/uploads"].includes(route)
           ? "developer" : "admin";
       if (!permits(project.role, minimum)) return reply.code(403).send({ error: "Your team role does not allow this action" });
       req.projectRole = project.role;

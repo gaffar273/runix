@@ -4,6 +4,7 @@ import { ArrowUpRight, HardDrive, KeyRound, Network, Plus, Server } from "lucide
 import React, { useEffect, useState } from "react";
 import { api, useMe } from "./auth.jsx";
 import { copyTextToClipboard } from "./coolify/clipboard.js";
+import { HostMetrics } from "./Metrics.jsx";
 
 export function ServerPicker({ mode }) {
   const admin = useMe()?.admin;
@@ -78,6 +79,7 @@ export function Servers({ projects }) {
         {local.length > 6 && <a href="#overview">View projects</a>}
         {!local.length && <a href="#new" className="actionLink"><Plus />New project</a>}</div>
     </SettingsSection>
+    <HostMetrics />
     <div className="sectionTitle">
       <h2>Remote servers {rows && <span className="total">{rows.length}</span>}</h2>
       {!!rows?.length && <input type="search" aria-label="Search servers" placeholder="Search servers…" value={query} onChange={event => setQuery(event.target.value)} />}

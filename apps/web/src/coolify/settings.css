@@ -191,6 +191,13 @@ main > .application-settings-section + .sectionTitle { margin-block-start: 24px;
 .overviewPanels .application-settings-section > header { min-block-size: 44px; }
 .overviewPanels .application-settings-section { margin: 0; align-items: stretch; flex-direction: column; font-variant-numeric: tabular-nums; }
 .metricTrend { margin-block-start: 12px; }
+.hostMetrics .details, .metrics .hostMetrics .details { grid-template-columns: repeat(auto-fit, minmax(min(205px, 100%), 1fr)); gap: 10px; }
+.hostMetrics .details > div, .metrics .hostMetrics .details > div { padding: 14px; background: var(--color-surface); border: 1px solid var(--color-hairline); border-radius: 9px; }
+.hostMetrics .details dd { font-size: 18px; letter-spacing: -.025em; font-variant-numeric: tabular-nums; }
+.hostMetrics .details dt { display: flex; align-items: center; gap: 6px; }
+.hostMetrics .details > div:nth-child(even) .metricTrend svg { color: var(--chart-live); }
+.coreList { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(210px,100%), 1fr)); gap: 12px; margin-block: 12px; }
+.coreList label { display: flex; align-items: center; justify-content: space-between; font-variant-numeric: tabular-nums; }
 .metricTrend svg { display: block; inline-size: 100%; block-size: 72px; color: var(--accent); margin-block-end: 6px; }
 .metrics .details > div + div .metricTrend svg { color: var(--chart-live); }
 .metrics dt .lucide { margin-inline-end: 4px; }

@@ -47,6 +47,17 @@ export function runtimeLogsUrl(id, service) {
   return "/api/deployments/" + encodeURIComponent(id) + "/runtime-logs?" + new URLSearchParams({ token: readKey(), ...(service && { service }) });
 }
 
+// Fetch streams can send the session in a header instead of putting it in a URL.
+export async function openLogStream(path, signal) {
+  const response = await fetch("/api" + path, { signal, cache: "no-store",
+    headers: { Accept: "text/event-stream", Authorization: "Bearer " + readKey() } });
+  if (!response.ok || !response.headers.get("content-type")?.includes("text/event-stream")) {
+    const problem = await response.json().catch(() => null);
+    throw new Error(problem?.error || "Could not open the log stream.");
+  }
+  return response.body.pipeThrough(new TextDecoderStream()).getReader();
+}
+
 // The signed-in account, loaded once per session.
 let me = null;
 export function useMe() {
