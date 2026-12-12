@@ -23,7 +23,7 @@ export function GithubReturn() {
     const params = new URLSearchParams(location.search);
     const code = params.get("code");
     if (!code) return;
-    history.replaceState(null, "", location.pathname + "#settings");
+    history.replaceState(null, "", location.pathname + "#settings/github");
     window.dispatchEvent(new HashChangeEvent("hashchange"));
     const saved = JSON.parse(sessionStorage.getItem(stateKey) || "null");
     sessionStorage.removeItem(stateKey);
@@ -160,8 +160,8 @@ export function RepoPicker({ onPick }) {
   }, [connected]);
 
   if (!data) return null;
-  if (!connected) return <p className="empty">Public repositories work with a URL below. To pick from your repositories
-    and deploy private ones, <a href="#settings">connect GitHub in Settings</a>.</p>;
+  if (!connected) return <p className="empty">Public repositories work with a URL in Project details. To pick from your repositories
+    and deploy private ones, <a href="#settings/github">connect GitHub in Settings</a>.</p>;
   const query = search.trim().toLowerCase();
   const matches = (repos ?? []).filter(repo => repo.fullName.toLowerCase().includes(query)).slice(0, 8);
   return <div className="repoPicker">

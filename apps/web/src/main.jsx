@@ -8,7 +8,7 @@ import { copyTextToClipboard } from "./coolify/clipboard.js";
 import "./style.css";
 import "./workspace.css";
 import { useEventListener, useInterval, useLocalStorage } from "usehooks-ts";
-import { ArrowLeft, ArrowRight, GitCommitHorizontal } from "lucide-react";
+import { Activity, ArrowLeft, ArrowRight, ChartNoAxesCombined, Cloud, FolderGit2, GitBranch, GitCommitHorizontal, KeyRound, Network, Rocket, Settings2, UserRound, Users } from "lucide-react";
 import { Catalog, ProjectMark, relativeTime } from "./catalog.jsx";
 import { Teams, manages } from "./teams.jsx";
 import { Navigation } from "./navigation.jsx";
@@ -18,8 +18,25 @@ import { TunnelSettings } from "./tunnel.jsx";
 import { FunnelSettings } from "./funnel.jsx";
 import { DatabaseDetail, DatabaseList, engineLabels } from "./databases.jsx";
 
+function SectionNav({ title, sections, current, base }) {
+  const link = slug => base + (slug ? "/" + slug : "");
+  return <>
+    <nav className="configurationNav" aria-label={title}>
+      {sections.map(([slug, label, Icon]) =>
+        <a key={slug} className={"nav" + (slug === current ? " active" : "")}
+          aria-current={slug === current ? "page" : undefined} href={link(slug)}>
+          {Icon && <Icon />}{label}
+        </a>)}
+    </nav>
+    <select className="sectionPicker" aria-label={title} value={current}
+      onChange={event => { location.hash = link(event.target.value); }}>
+      {sections.map(([slug, label]) => <option value={slug} key={slug}>{label}</option>)}
+    </select>
+  </>;
+}
+
 function ResourceLimitFields({ config, onChange, disabled, compose }) {
-  return <fieldset disabled={disabled}>
+  return <fieldset className="limits" disabled={disabled}>
     <legend>{compose ? "Project limits shared across services" : "Container resource limits"}</legend>
     {[
       ["memoryLimitMb", "Memory (MB)", 64, 4096, 1, compose ? 512 : 256],
@@ -105,9 +122,10 @@ function CreateProject({ onCreate, onCancel, teams, scope }) {
     } catch (err) { setError(err.message); }
     finally { setBusy(false); }
   }
-  return <><h1>New project</h1>
+  return <><div className="workspaceTitle"><h1>New project</h1></div>
+    <div className="projectSetup"><div className="setupSources">
     {templates.length > 0 && <section className="card editor">
-      <h2>One-click apps</h2>
+      <h2><Rocket /> One-click apps</h2>
       <div className="resourceActions templateChoices">
         {templates.map(app => <button key={app.id} className={template?.id === app.id ? "" : "quiet"}
           aria-pressed={template?.id === app.id} disabled={busy} onClick={() => choose(app)}>{app.name}</button>)}
@@ -118,18 +136,19 @@ function CreateProject({ onCreate, onCancel, teams, scope }) {
     </section>}
     {!template && <>
     <section className="card editor">
-      <h2>Import Git repository</h2>
+      <h2><FolderGit2 /> Import Git repository</h2>
       <RepoPicker onPick={pick} />
     </section>
     <CliDeploy />
-    <p className="divider-or">or enter the details yourself</p></>}
+    </>}
+    </div>
     <form className="card editor" onSubmit={submit}>
     <h2>Project details</h2>
     {teams.some(t => manages(t.role)) && <label>Workspace<select name="teamId" defaultValue={teams.some(t => t.id === scope && manages(t.role)) ? scope : ""}>
       <option value="">Personal</option>
       {teams.filter(t => manages(t.role)).map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
     </select></label>}
-    <label>Project name<input name="name" required autoFocus placeholder="Storefront" value={fields.name} onChange={change("name")} /></label>
+    <label>Project name<input name="name" required placeholder="Storefront" value={fields.name} onChange={change("name")} /></label>
     <label>Subdomain slug<input name="slug" required maxLength="63" pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?" placeholder="storefront" value={fields.slug} onChange={change("slug")} /></label>
     {!template && <><label>Git repository<input name="repoUrl" required placeholder="https://github.com/owner/repo" value={fields.repoUrl} onChange={change("repoUrl")} /></label>
     <div className="pair"><label>Branch<input name="branch" required value={fields.branch} onChange={change("branch")} /></label>
@@ -140,7 +159,7 @@ function CreateProject({ onCreate, onCancel, teams, scope }) {
     {mode === "serverless" && <label>Idle timeout (seconds)<input name="idleTimeoutSec" type="number" min="1" max="2147483647" defaultValue="300" required /></label>}
     {error && <p role="alert">{error}</p>}
     <div className="actions"><button disabled={busy}>{template ? "Deploy " + template.name : "Create project"}</button><button className="quiet" type="button" onClick={onCancel}>Cancel</button></div>
-  </form></>;
+  </form></div></>;
 }
 
 const builderLabels = { railpack: "Railpack", node: "Runix's Node.js build", dockerfile: "the repository's Dockerfile", static: "static files" };
@@ -160,7 +179,7 @@ function BuildCommandFields({ config, mode, onChange, disabled }) {
       {info?.builder === "dockerfile" && " This repository has a Dockerfile, which defines the build: these commands are ignored."}</p>
     {fields.map(([name, label, example]) => <label key={name}>{label}
       <input spellCheck="false" maxLength="2000" value={config[name]} onChange={event => onChange(name, event.target.value)}
-        placeholder={info?.[name] ? "Detected: " + info[name] : info ? "None detected" : "Detected automatically (for example " + example + ")"} />
+        placeholder={info?.[name] ? "Detected: " + info[name] : info ? "None detected" : "Example · " + example} />
     </label>)}
     <small className="empty">Changes apply on the next deployment. Apps should listen on <code>0.0.0.0</code> and the port in <code>$PORT</code>.</small>
   </fieldset>;
@@ -514,12 +533,8 @@ function ProjectConfiguration({ project, section, previews, refreshProjects }) {
     content = <Config key={section} project={project} variables={section === "environment"} />;
   }
   return <div className="configurationLayout">
-    <nav className="configurationNav" aria-label="Project configuration">
-      {configurationSections.filter(([slug]) => !project.compose_template || slug !== "webhooks").map(([slug, label]) =>
-        <a className={"nav " + (slug === section ? "active" : "")}
-          aria-current={slug === section ? "page" : undefined}
-          href={settingsLink + (slug ? "/" + slug : "")} key={slug}>{label}</a>)}
-    </nav>
+    <SectionNav title="Project configuration" base={settingsLink} current={section}
+      sections={configurationSections.filter(([slug]) => !project.compose_template || slug !== "webhooks")} />
     <div className="configurationContent">{content}</div>
   </div>;
 }
@@ -535,7 +550,7 @@ function ProjectDeployments({ project, history, rollback, busy }) {
   );
   return <section aria-label="Deployment history">
     <div className="sectionTitle"><h2>Deployments</h2></div>
-    <div className="projectToolbar">
+    <div className="feedFilters">
       <input type="search" aria-label="Search deployments" placeholder="Search by deployment or commit" value={search} onChange={event => setSearch(event.target.value)} />
       <select aria-label="Deployment status" value={status} onChange={event => setStatus(event.target.value)}>
         <option value="all">All statuses</option>
@@ -544,6 +559,7 @@ function ProjectDeployments({ project, history, rollback, busy }) {
         <option value="live">Live</option>
         <option value="sleeping">Sleeping</option>
         <option value="failed">Failed</option>
+        <option value="cancelled">Cancelled</option>
       </select>
     </div>
     {matches?.length ? <div className="deploymentGroup">
@@ -638,15 +654,15 @@ function Project({ project, page, detail, refreshProjects, previews }) {
       <div className="resourceActions">
         {isLive && <a className="quiet actionLink" href={project.url} target="_blank" rel="noreferrer">Open app ↗</a>}
         {project.preview_number ? <a className="quiet actionLink" href={"#project/" + project.preview_parent_id + "/settings/webhooks"}>Parent project</a> :
-          project.role !== "viewer" && <button onClick={deploy} disabled={busy}>{busy ? "Queuing…" : "Deploy"}</button>}
+          project.role !== "viewer" && <button onClick={deploy} disabled={busy}><Rocket />{busy ? "Queuing…" : "Deploy"}</button>}
       </div>
     </div>
     <p className="resourceSource">{project.compose_template ? "One-click app · " + project.compose_template : project.repo_url ? <>{project.repo_url.replace(/^https:\/\/github\.com\//, "")} <span aria-hidden="true">·</span> <code>{project.branch}</code></> :
       <>Uploaded folder <span aria-hidden="true">·</span> <code>runix deploy</code></>}</p>
     <div className="tabs">
-      {configurable && <a className={!deploymentsPage && page !== "metrics" ? "current" : ""} href={projectLink + "/settings"}>Configuration</a>}
-      <a className={deploymentsPage ? "current" : ""} href={projectLink + "/deployments"}>Deployments</a>
-      <a className={page === "metrics" ? "current" : ""} href={projectLink + "/metrics"}>Metrics</a>
+      {configurable && <a className={!deploymentsPage && page !== "metrics" ? "current" : ""} href={projectLink + "/settings"}><Settings2 />Configuration</a>}
+      <a className={deploymentsPage ? "current" : ""} href={projectLink + "/deployments"}><Activity />Deployments</a>
+      <a className={page === "metrics" ? "current" : ""} href={projectLink + "/metrics"}><ChartNoAxesCombined />Metrics</a>
     </div>
     {error && <p role="alert">{error}</p>}
     {page === "metrics" ? <Metrics projectId={project.id} /> : id ? <>
@@ -774,7 +790,8 @@ function DeploymentStatus({ status }) {
 function DeploymentFeed({ deployments, error, limit }) {
   if (error) return <p className="card" role="alert">{error}</p>;
   if (!deployments) return <p className="card empty">Loading deployments…</p>;
-  if (!deployments.length) return <p className="card empty">No deployments yet.</p>;
+  if (!deployments.length) return <div className="emptyPanel"><Activity /><h2>No deployments yet</h2>
+    <p>Deploy a project to see its build history here.</p></div>;
 
   const active = deployments.filter(deployment => ["building", "queued"].includes(deployment.status));
   const recent = deployments.filter(deployment => !["building", "queued"].includes(deployment.status));
@@ -792,6 +809,28 @@ function DeploymentFeed({ deployments, error, limit }) {
       </section>
     ))}
   </div>;
+}
+
+function DeploymentList({ deployments, error }) {
+  const [search, setSearch] = useState("");
+  const [status, setStatus] = useState("");
+  const visible = deployments?.filter(d => (!status || d.status === status) &&
+    (d.project_name + " " + (d.commit_sha || "Manual")).toLowerCase().includes(search.trim().toLowerCase()));
+  return <>
+    <div className="workspaceTitle"><h1>Deployments</h1></div>
+    <div className="feedFilters">
+      <input type="search" placeholder="Search by project or commit…" aria-label="Search deployments" value={search} onChange={e => setSearch(e.target.value)} />
+      <select value={status} aria-label="Filter deployment status" onChange={e => setStatus(e.target.value)}>
+        <option value="">All statuses</option>
+        {["Live", "Building", "Queued", "Failed", "Sleeping", "Cancelled"].map(label =>
+          <option key={label} value={label.toLowerCase()}>{label}</option>)}
+      </select>
+    </div>
+    {!error && visible?.length === 0 && deployments.length > 0 ?
+      <div className="emptyPanel"><Activity /><h2>No matching deployments</h2>
+        <button className="quiet" onClick={() => { setSearch(""); setStatus(""); }}>Clear filters</button></div> :
+      <DeploymentFeed deployments={visible} error={error} />}
+  </>;
 }
 
 function Workspace({ projects, deploymentsOnly, canCreate, scope }) {
@@ -818,12 +857,7 @@ function Workspace({ projects, deploymentsOnly, canCreate, scope }) {
   }, []);
 
   const visible = deployments?.filter(d => scope === "all" || (scope === "personal" ? !d.team_id : scope === d.team_id));
-  if (deploymentsOnly) {
-    return <>
-      <h1>Deployments</h1>
-      <DeploymentFeed deployments={visible} error={error} />
-    </>;
-  }
+  if (deploymentsOnly) return <DeploymentList deployments={visible} error={error} />;
 
   return <>
     <Catalog projects={projects} deployments={visible} canCreate={canCreate} Status={DeploymentStatus} />
@@ -834,12 +868,41 @@ function Workspace({ projects, deploymentsOnly, canCreate, scope }) {
   </>;
 }
 
+function settingsPages(admin) {
+  return [
+    ["account", "Account", UserRound, Account],
+    ["keys", "API keys", KeyRound, KeySettings],
+    ["github", "GitHub", GitBranch, GithubSettings],
+    ...(admin ? [
+      ["users", "Users", Users, AdminSettings],
+      ["cloudflare", "Cloudflare Tunnel", Cloud, TunnelSettings],
+      ["tailscale", "Tailscale Funnel", Network, FunnelSettings],
+    ] : [])
+  ];
+}
+
+function SettingsPage({ section, pages }) {
+  const [current, , , Page] = pages.find(([slug]) => section === slug) || pages[0];
+  return <>
+    <div className="workspaceTitle"><h1>Settings</h1></div>
+    <div className="configurationLayout">
+      <SectionNav title="Settings" base="#settings" current={current} sections={pages} />
+      <div className="configurationContent"><Page /></div>
+    </div>
+  </>;
+}
+
 function Dashboard() {
   const [projects, setProjects] = useState(null);
   const [route, setRoute] = useState(location.hash.slice(1));
   const [error, setError] = useState("");
   const [teams, setTeams] = useState([]);
   const [selected, setSelected] = useLocalStorage("runix-workspace", "all");
+  useEffect(() => {
+    window.scrollTo(0, 0);
+    const page = route.split("/")[0] || "overview";
+    document.title = "Runix · " + (page === "new" ? "New project" : page[0].toUpperCase() + page.slice(1));
+  }, [route]);
   const loadRevision = useRef(0);
   const scope = selected === "personal" || teams.some(t => t.id === selected) ? selected : "all";
   const scoped = projects?.filter(p => scope === "all" || (scope === "personal" ? !p.team_id : scope === p.team_id));
@@ -851,7 +914,7 @@ function Dashboard() {
   const nextTheme = theme === "dark" ? "light" : "dark";
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
-    document.querySelector('meta[name="theme-color"]').content = theme === "dark" ? "#050505" : "#ffffff";
+    document.querySelector('meta[name="theme-color"]').content = theme === "dark" ? "#0d1013" : "#f6f8fa";
   }, [theme]);
 
   async function load() {
@@ -871,17 +934,19 @@ function Dashboard() {
   const project = route.startsWith("project/") && projects?.find(p => p.id === id);
   const creating = route === "new";
   const deploymentsOnly = route === "deployments";
-  const settings = route === "settings";
-  const servers = useMe()?.admin && route === "servers";
+  const settings = route.split("/")[0] === "settings";
+  const admin = useMe()?.admin;
+  const pages = settingsPages(admin);
+  const servers = admin && route === "servers";
   const databases = route === "databases";
   const databaseId = route.startsWith("database/") ? id : null;
   return <>
-    <Navigation projects={projects ?? []} {...{ project, teams, scope, openTeam, route, nextTheme }}
+    <Navigation pages={pages} projects={projects ?? []} {...{ project, teams, scope, openTeam, route, nextTheme }}
       changeTheme={() => setTheme(nextTheme)} sections={configurationSections} />
     <main><GithubReturn />{error && <p role="alert">{error} <button onClick={load}>Retry</button></p>}
       {route === "teams" ? <Teams teams={teams} projects={projects ?? []} reload={load} scope={scope} openTeam={openTeam} /> :
         servers ? <Servers /> : databases ? <DatabaseList projects={projects ?? []} /> : databaseId ? <DatabaseDetail key={databaseId} id={databaseId} projects={projects ?? []} /> :
-        settings ? <><Account /><AdminSettings /><GithubSettings /><TunnelSettings /><FunnelSettings /><KeySettings /></> : creating ? <CreateProject teams={teams} scope={scope} onCancel={() => { location.hash = "overview"; }} onCreate={async p => {
+        settings ? <SettingsPage pages={pages} section={id} /> : creating ? <CreateProject teams={teams} scope={scope} onCancel={() => { location.hash = "overview"; }} onCreate={async p => {
           await load();
           setSelected(p.team_id ?? "personal");
           if (!p.compose_template) { location.hash = "project/" + p.id; return; }

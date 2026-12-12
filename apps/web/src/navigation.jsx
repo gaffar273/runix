@@ -1,14 +1,12 @@
 import React, { useRef, useState } from "react";
 import { useEventListener, useMediaQuery, useOnClickOutside } from "usehooks-ts";
-import { Check, ChevronsUpDown, Command, CornerDownLeft, Ellipsis, LogOut, Moon, Search, Settings, Sun, Users } from "lucide-react";
+import { Activity, ChevronRight, Database, LayoutDashboard, Layers3, Menu, PanelLeft, Server, X,
+  Check, ChevronsUpDown, Command, CornerDownLeft, LogOut, Moon, Search, Settings, Sun, Users } from "lucide-react";
 import { logout, useMe } from "./auth.jsx";
 import { manages } from "./teams.jsx";
 
-export function Mark() {
-  return <svg viewBox="0 0 32 32" className="runixMark" aria-hidden="true" fill="currentColor">
-    <path d="M8 3h15a8 8 0 0 1 3 15.4L31 29h-8.7l-6.1-14.3h5.1a2.6 2.6 0 1 0 0-5.2H5.2zM1 29l6.4-14.3h7.3L8.4 29z" />
-  </svg>;
-}
+import { Mark } from "./brand.jsx";
+import { ProjectMark } from "./catalog.jsx";
 
 function Popover({ label, button, children, className = "" }) {
   const ref = useRef(null);
@@ -29,7 +27,7 @@ function Popover({ label, button, children, className = "" }) {
   </div>;
 }
 
-export function Navigation({ projects, teams, scope, openTeam, route, nextTheme, changeTheme, sections, project }) {
+export function Navigation({ pages, projects, teams, scope, openTeam, route, nextTheme, changeTheme, sections, project }) {
   const user = useMe();
   const name = user?.root ? "Server key" : user?.name || user?.email || "Account";
   const spaces = [{ id: "all", name: "All projects" }, { id: "personal", name: "Personal" }, ...teams];
@@ -37,13 +35,18 @@ export function Navigation({ projects, teams, scope, openTeam, route, nextTheme,
   const mac = /Mac|iPhone|iPad/.test(navigator.platform);
   const links = [["overview", "Overview"], ["deployments", "Deployments"], ["databases", "Databases"],
     ...(user?.admin ? [["servers", "Servers"]] : []), ["teams", "Teams"], ["settings", "Settings"]];
-  const compact = useMediaQuery("(max-width: 540px)");
-  const active = route.startsWith("database/") ? "databases" : links.some(([path]) => path === route) ? route : "overview";
+  const compact = useMediaQuery("(max-width: 900px)");
+  const [collapsed, collapse] = useState(false);
+  const drawer = useRef(null);
+  const icons = { overview: LayoutDashboard, deployments: Activity, databases: Database, servers: Server, teams: Users, settings: Settings };
+  const inScope = projects.filter(p => scope === "all" || (scope === "personal" ? !p.team_id : p.team_id === scope));
+  const active = route.startsWith("database/") ? "databases" : links.some(([path]) => path === route.split("/")[0]) ? route.split("/")[0] : "overview";
   const [search, setSearch] = useState("");
   const [cursor, setCursor] = useState(0);
   const dialog = useRef(null);
   const input = useRef(null);
   function openSearch() {
+    drawer.current?.close();
     setSearch("");
     setCursor(0);
     dialog.current.showModal();
@@ -58,34 +61,64 @@ export function Navigation({ projects, teams, scope, openTeam, route, nextTheme,
   const entries = [...links, ["new", "New project"],
     ...(project && !project.preview_number && manages(project.role) ? sections.map(([slug, label]) =>
       ["project/" + project.id + "/settings/" + slug, project.name + " / " + label]) : []),
-    ...projects.map(item => ["project/" + item.id, item.name])];
+    ...projects.map(item => ["project/" + item.id, item.name]),
+    ...pages.map(([slug, title]) => ["settings/" + slug, "Settings / " + title])];
   const results = entries.filter(([, label]) => label.toLowerCase().includes(search.trim().toLowerCase())).slice(0, 12);
 
-  return <div className="topbar">
-    <div className="topline">
-      <a className="wordmark" href="#overview" aria-label="Runix home"><Mark /><span>Runix</span></a>
-      <span className="slash" />
-      <Popover label="Switch workspace" className="scope" button={<><span className="scopeDot" /><strong>{current.name}</strong><ChevronsUpDown /></>}>
-        {spaces.map(t => <button key={t.id} onClick={() => openTeam(t.id)}><span>{t.name}</span>{scope === t.id && <Check />}</button>)}
-        <a href="#teams"><Users /> Manage teams</a>
-      </Popover>
-      <div className="topActions">
-        <button className="quickFind quiet" aria-label="Search Runix" onClick={openSearch}><Search /><span>Search…</span><kbd>{mac ? <Command /> : "Ctrl"} K</kbd></button>
-        <button className="iconButton quiet" aria-label={"Switch to " + nextTheme + " theme"} title={"Switch to " + nextTheme + " theme"}
-          onClick={changeTheme}>{nextTheme === "light" ? <Sun /> : <Moon />}</button>
-        <Popover className="account" label="Account menu" button={<span className="accountPic">{name.slice(0,1).toUpperCase()}</span>}>
-          <strong>{name}</strong>{user?.email && user.email !== name && <small>{user.email}</small>}
-          <a href="#settings"><Settings /> Account settings</a><button onClick={logout}><LogOut /> Log out</button>
-        </Popover>
-      </div>
+  const label = links.find(([path]) => path === active)?.[1];
+  const child = project?.name || (route === "new" ? "New project" : route.startsWith("database/") ? "Database" : "");
+  const sidebar = <aside className="sidebar" onClick={e => {
+    if (e.target.closest("a, .popBody button")) drawer.current?.close();
+  }}>
+    <div className="brandLine">
+      <a className="wordmark" href="#overview" aria-label="Runix home"><Mark />Runix</a>
+      {compact && <button className="bare" aria-label="Close navigation" onClick={() => drawer.current.close()}><X /></button>}
     </div>
-    <nav aria-label="Workspace" className="topnav">
-      {links.slice(0, compact ? 3 : links.length).map(([path, label]) =>
-        <a key={path} aria-current={active === path ? "page" : undefined} href={"#" + path}>{label}</a>)}
-      {compact && <Popover label="More pages" className="more" button={<Ellipsis />}>
-        {links.slice(3).map(([path, label]) => <a key={path} href={"#" + path}>{label}{active === path && <Check />}</a>)}
-      </Popover>}
-    </nav>
+    <Popover label="Switch workspace" className="scope" button={<><Layers3 /><strong>{current.name}</strong><ChevronsUpDown /></>}>
+      {spaces.map(t => <button key={t.id} onClick={() => openTeam(t.id)}><span>{t.name}</span>{scope === t.id && <Check />}</button>)}
+      <a href="#teams"><Users /> Manage teams</a>
+    </Popover>
+    <div className="sideScroll">
+      <nav aria-label="Workspace">
+        {links.map(([path, title]) => {
+          const Icon = icons[path];
+          return <React.Fragment key={path}>
+            {path === "overview" && <h3>Workspace</h3>}
+            {path === "teams" && <h3>Manage</h3>}
+            <a aria-current={active === path && !child ? "page" : undefined} href={"#" + path}><Icon />{title}</a>
+          </React.Fragment>;
+        })}
+      </nav>
+      {!!inScope.length && <nav aria-label="Projects">
+        <h3>Projects</h3>
+        {inScope.slice(0, 6).map(p => <a key={p.id} href={"#project/" + p.id} aria-current={project?.id === p.id ? "page" : undefined}>
+          <ProjectMark id={p.id}/><span>{p.name}</span></a>)}
+        {inScope.length > 6 && <a href="#overview">View all projects <ChevronRight /></a>}
+      </nav>}
+    </div>
+    <Popover className="account" label="Account menu" button={<>
+      <span className="accountPic">{name.slice(0,1).toUpperCase()}</span>
+      <span className="accountName"><strong>{name}</strong><small>{user?.admin ? "Administrator" : "Member"}</small></span>
+      <ChevronsUpDown /></>}>
+      {user?.email && <small>{user.email}</small>}
+      <a href="#settings"><Settings /> Account settings</a><button onClick={logout}><LogOut /> Log out</button>
+    </Popover>
+  </aside>;
+
+  return <>
+    {compact ? <dialog ref={drawer} className="drawer" aria-label="Navigation"
+      onClick={e => { if (e.target === drawer.current) drawer.current.close(); }}>{sidebar}</dialog> : !collapsed && sidebar}
+    <header className="toolbar">
+      <button className="bare" aria-label="Toggle navigation" onClick={() => compact ? drawer.current.showModal() : collapse(!collapsed)}>
+        {compact ? <Menu /> : <PanelLeft />}</button>
+      {compact && <Mark />}
+      <div className="crumbs">
+        <a href={"#" + active}>{label}</a>{child && <><ChevronRight /><span>{child}</span></>}
+      </div>
+      <button className="quickFind quiet" aria-label="Search Runix" onClick={openSearch}><Search /><span>Search…</span><kbd>{mac ? <Command /> : "Ctrl"} K</kbd></button>
+      <button className="bare" aria-label={"Switch to " + nextTheme + " theme"} title={"Switch to " + nextTheme + " theme"}
+        onClick={changeTheme}>{nextTheme === "light" ? <Sun /> : <Moon />}</button>
+    </header>
     <dialog className="searchDialog" ref={dialog} aria-label="Search Runix">
       <form onSubmit={event => {
         event.preventDefault();
@@ -111,5 +144,5 @@ export function Navigation({ projects, teams, scope, openTeam, route, nextTheme,
         </div>
       </form>
     </dialog>
-  </div>;
+  </>;
 }

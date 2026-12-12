@@ -1,3 +1,4 @@
+import { HardDrive, Plus, Server } from "lucide-react";
 import React, { useEffect, useState } from "react";
 import { api, useMe } from "./auth.jsx";
 import { copyTextToClipboard } from "./coolify/clipboard.js";
@@ -63,10 +64,14 @@ export function Servers() {
     }
   }
   return <>
-    <div className="sectionTitle"><h1>Servers</h1>
-      {!adding && <button onClick={() => setAdding(true)}>Add server</button>}
+    <div className="projectTitle workspaceTitle"><h1>Servers</h1>
+      {!adding && <button onClick={() => setAdding(true)}><Plus />Add server</button>}
     </div>
-    <p className="empty">Projects run locally by default. Add a Linux server to build and serve apps there over SSH.</p>
+    <div className="card localServer"><HardDrive /><div><h2>Local server <span className="badge">Default</span></h2>
+      <p className="empty">Projects run on this machine unless you choose a remote server.</p></div></div>
+    <h2>Remote servers</h2>
+    {!rows.length && !adding && <div className="emptyPanel"><Server /><h2>No remote servers</h2>
+      <p>Connect a Linux server over SSH to build and run apps there.</p></div>}
     {error && <p role="alert">{error}</p>}
     {adding && <form className="card editor" onSubmit={submit}>
       <h2>Connect over SSH</h2>
@@ -93,7 +98,7 @@ export function Servers() {
         <button className="quiet" type="button" onClick={() => setAdding(false)}>Cancel</button></div>
     </form>}
     {rows.map(s => <section className="card editor" key={s.id}>
-      <h2>{s.name}</h2>
+      <h2><Server /> {s.name}</h2>
       <p>{s.username}@{s.host} · SSH port {s.port} · {s.projects} projects</p>
       <dl className="details">
         <div><dt>Health</dt><dd>{s.error ? "Check failed" : s.checked_at ? "Online" : "Waiting for SSH key"}</dd></div>
