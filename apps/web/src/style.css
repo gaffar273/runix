@@ -128,8 +128,6 @@ small, .empty { color: var(--color-fg-dim); }
 .resourceSource { margin-top: 8px; color: var(--color-fg-dim); overflow-wrap: anywhere; }
 .actionLink { padding: 6px 11px; border: 1px solid; border-radius: 7px; font-weight: 550; text-decoration: none; }
 .backLink { display: inline-block; margin-bottom: 12px; color: var(--color-brand-light); text-decoration: none; }
-.configurationLayout { display: grid; grid-template-columns: 185px minmax(0, 1fr); gap: 20px; align-items: start; }
-.configurationNav { display: grid; gap: 2px; }
 .configurationContent { min-width: 0; }
 .configurationContent .editor { max-width: none; }
 .configurationContent .sectionTitle { margin-bottom: 0; }
@@ -173,8 +171,6 @@ textarea { font-family: monospace; }
   .deploymentEvent { grid-template-columns: minmax(0, 1fr) auto; }
   .deploymentEvent .deploymentStatus { grid-area: 1/2; }
   .deploymentEvent time { font-size: 11px; }
-  .configurationLayout { grid-template-columns: 1fr; gap: 12px; }
-  .configurationNav { display: flex; gap: 4px; padding: 2px; overflow: auto; }
   .pair { grid-template-columns: 1fr; }
   .variable { grid-template-columns: minmax(0, 1fr) auto; }
   .variable label:first-child { grid-column: 1/-1; }

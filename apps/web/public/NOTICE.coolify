@@ -1,0 +1,34 @@
+Runix dashboard
+Portions adapted from Coolify, copyright 2025 Andras Bacsai.
+Apache License 2.0, reproduced in LICENSE.coolify.
+https://github.com/coollabsio/coolify/tree/d79e91c97e90f9dbf2de907a9a2708fbdba9544b
+
+Runix uses selected rules from resources/css/app.css and the clipboard helper
+from resources/js/clipboard.js. The UI ports Blade and Livewire patterns to
+React with Runix routes, permissions, API clients, theme and responsive layout.
+
+Relevant templates under resources/views include
+
+  components/application/configuration-sidebar.blade.php
+  components/application/settings-section.blade.php
+  livewire/project/application/configuration.blade.php
+  livewire/project/application/general.blade.php
+  livewire/project/application/domains.blade.php
+  livewire/project/application/partials/domain-row.blade.php
+  livewire/project/application/deployment/index.blade.php
+  livewire/project/application/deployment/show.blade.php
+  livewire/project/application/previews.blade.php
+  livewire/project/application/source.blade.php
+  livewire/project/shared/environment-variable/all.blade.php
+  livewire/project/shared/health-checks.blade.php
+  livewire/project/shared/resource-limits.blade.php
+  livewire/project/shared/destination.blade.php
+  livewire/project/shared/danger.blade.php
+  livewire/project/shared/metrics.blade.php
+  livewire/project/database/configuration.blade.php
+  livewire/project/database/backup/index.blade.php
+  livewire/server/index.blade.php
+  livewire/team/member/index.blade.php
+  livewire/security/api-tokens.blade.php
+  livewire/profile/index.blade.php
+  auth/login.blade.php

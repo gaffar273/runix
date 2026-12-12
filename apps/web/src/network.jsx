@@ -1,3 +1,4 @@
+import { SettingsSection } from "./coolify/settings.jsx";
 import React, { useEffect, useState } from "react";
 import { Cloud, Globe, Wifi } from "lucide-react";
 import { api } from "./auth.jsx";
@@ -52,8 +53,8 @@ export function NetworkSettings({ wizard = false }) {
     setDomain(next === "domain" && data.baseDomain === "localhost" ? "" : data.baseDomain);
     setError("");
   }
-  return <form className="card editor" onSubmit={event => { event.preventDefault(); apply(false); }}>
-    <h2>{wizard ? "How will visitors reach your apps?" : "Network"}</h2>
+  return <form onSubmit={event => { event.preventDefault(); apply(false); }}>
+    <SettingsSection title={wizard ? "How will visitors reach your apps?" : "Network"}>
     {error && <p role="alert">{error}</p>}
     {!data && !error && <p>Loading network settings…</p>}
     {data && <>
@@ -68,7 +69,7 @@ export function NetworkSettings({ wizard = false }) {
         {data.localDashboard && <div><dt>Recovery address on the host</dt><dd><code>{data.localDashboard}</code></dd></div>}
       </dl>}
       {!data.editable && <p className="empty">This host uses service and Caddy configuration files. Live network changes are available with Docker Compose.</p>}
-      {sharing && <p>Deploy an app, then choose <strong>Configuration → General → Get a public link</strong>.
+      {sharing && <p>Deploy an app, then choose <strong>General → Get a public link</strong>.
         Anyone with the URL can visit. The address changes when its tunnel restarts. Nothing is published yet.</p>}
       {!sharing && data.editable && !(wizard && saved) && <fieldset disabled={busy} onChange={() => setSaved(false)}>
         {(!wizard || choice === "domain") && <label>Network mode
@@ -97,5 +98,5 @@ export function NetworkSettings({ wizard = false }) {
         </>}
       </div>
     </>}
-  </form>;
+  </SettingsSection></form>;
 }

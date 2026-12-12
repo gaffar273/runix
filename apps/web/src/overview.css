@@ -4,20 +4,7 @@
   gap: 16px;
   margin-block-end: 32px;
 }
-.overviewPanel {
-  display: flex;
-  flex-direction: column;
-  min-inline-size: 0;
-  padding: 18px clamp(16px, 2cqi, 24px);
-  background: var(--color-surface);
-  border: 1px solid var(--color-hairline);
-  border-radius: 12px;
-  box-shadow: var(--shadow);
-  font-variant-numeric: tabular-nums;
-}
-.overviewPanel h2, .activityHeader, .statusContent, .activityTotal { display: flex; align-items: center; }
-.overviewPanel h2 { margin: 0; gap: 9px; min-block-size: 30px; font-size: 15px; font-weight: 560; letter-spacing: -.015em; }
-.overviewPanel h2 svg { color: var(--color-fg-dim); inline-size: 18px; block-size: 18px; }
+.activityHeader, .statusContent, .activityTotal { display: flex; align-items: center; }
 .statusContent { flex: 1; gap: clamp(10px, 2.5cqi, 40px); justify-content: space-evenly; padding-block: 12px 4px; }
 .statusDial {
   position: relative;
@@ -83,8 +70,6 @@
 }
 @container content (width < 675px) {
   .overviewPanels { grid-template-columns: minmax(0, 1fr); gap: 12px; margin-block-end: 22px; }
-  .overviewPanel { padding-block: 13px; }
-  .statusPanel { flex-direction: row; align-items: center; gap: 10px; }
   .statusContent { padding: 0; }
   .statusDial { inline-size: 88px; font-size: 11px; }
   .statusDial strong { font-size: 22px; }
@@ -93,7 +78,6 @@
   .statusLegend strong { margin: 0; font-size: 16px; }
 }
 @container content (width < 580px) {
-  .statusPanel h2 { display: none; }
   .statusContent { gap: 8px; }
   .statusDial { inline-size: 75px; }
   .statusLegend button { font-size: 11px; }

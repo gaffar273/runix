@@ -1,0 +1,230 @@
+/* Selected rules from Coolify resources/css/app.css, d79e91c.
+ * Copyright 2025 Andras Bacsai. Apache-2.0, see public/LICENSE.coolify.
+ * Runix uses its own theme variables, grid columns and responsive layout. */
+:root {
+  --card-border: var(--color-hairline);
+  --card-bg: color-mix(in srgb, var(--color-raised) 74%, var(--color-panel));
+  --card-fg-faint: var(--color-fg-faint);
+  --card-fg-dim: var(--color-fg);
+  --well-bg: var(--color-panel);
+  --well-border: var(--color-hairline);
+  --well-shadow: var(--shadow);
+  --coollabs-subtle: var(--color-fg-dim);
+  --coollabs-fill: var(--color-hairline);
+}
+
+.application-settings-section,
+.empty-state {
+    margin: 0;
+    display: flex;
+    width: 100%;
+    flex-direction: column;
+    border: 1px solid var(--card-border);
+    border-radius: 0.75rem;
+    padding: 0.375rem;
+    background: var(--card-bg);
+    box-shadow: 0 1px 2px rgb(0 0 0 / 5%);
+    /* keep anchored scrolls (scrollIntoView) clear of the fixed topbar and page padding */
+    scroll-margin-top: 7rem;
+}
+
+.application-settings-section > :is(header, .application-settings-section-header) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.25rem 0.5rem 0.625rem;
+    font-weight: 500;
+    color: var(--card-fg-faint);
+}
+
+.application-settings-section > :is(header, .application-settings-section-header) :is(h2, h3) {
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.25rem;
+    letter-spacing: 0;
+    color: var(--card-fg-dim);
+}
+
+.application-settings-section-body {
+    position: relative;
+    border: 1px solid var(--well-border);
+    border-radius: 0.5rem;
+    background: var(--well-bg);
+    box-shadow: var(--well-shadow);
+    padding: 1rem;
+}
+
+.data-table-header {
+    display: grid;
+    align-items: center;
+    gap: 1rem;
+    padding: 0 1rem;
+    height: 2.5rem;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--coollabs-subtle);
+    background: rgba(0, 0, 0, 0.02);
+    border-bottom: 1px solid var(--coollabs-fill);
+    border-radius: 8px 8px 0 0;
+}
+
+.data-table-row {
+    display: grid;
+    align-items: center;
+    gap: 1rem;
+    padding: 0.625rem 1rem;
+    min-height: 3rem;
+    transition: background-color 0.15s;
+}
+
+/* Runix layout and controls */
+.application-settings-section { min-inline-size: 0; }
+.application-settings-section > header h2 { margin: 0; display: flex; align-items: center; gap: 8px; }
+.application-settings-section > header .actions { gap: 8px; }
+.application-settings-section > header :is(a, button) { font-size: 13px; }
+.application-settings-section > header a:not(.actionLink) { color: var(--color-brand-light); text-decoration: none; }
+.application-settings-section > header a:hover { text-decoration: underline; }
+.application-settings-section > header :is(button,.actionLink) { padding: 6px 10px; min-block-size: 31px; }
+.application-settings-section-body.editor {
+  max-inline-size: none;
+  min-inline-size: 0;
+  gap: 16px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.application-settings-section-body > .editor { max-inline-size: none; }
+.application-settings-section-body > details { border: 1px solid var(--color-hairline); }
+.application-settings-section-body > :is(.feedFilters,.sectionTitle,.statusOptions,.console,.tabs,.nested) { margin: 0; }
+.application-settings-section-body .console { border: 0; box-shadow: none; padding: 0; }
+.application-settings-section-body .console pre { background: #111114; color: #efeff1; border-radius: 8px; padding: 16px; }
+.application-settings-section-body .deploymentGroup { border-radius: 8px; }
+.application-settings-section-body .eventColumns { background: var(--card-bg); }
+.application-settings-section-body .deploymentActions { font-size: 12px; }
+.application-settings-section-body .empty { color: var(--color-fg-dim); }
+.application-settings-section-body .dnsHelp { padding: 14px; border-radius: 8px; background: var(--card-bg); }
+.application-settings-section-body .steps { margin: 0; padding-inline-start: 20px; line-height: 1.7; }
+.application-settings-section-body .steps li + li { margin-block-start: 6px; }
+.application-settings-section-body .details > div { min-inline-size: 0; }
+.application-settings-section + .application-settings-section,
+.configForm > .formActions, .projectSettings + .application-settings-section,
+.sectionTitle + .application-settings-section { margin-block-start: 16px; }
+.catalog + .application-settings-section, .projectCatalog + .application-settings-section { margin-block-start: 24px; }
+.configForm { min-inline-size: 0; }
+.configForm > [role=status], .configForm > [role=alert] { display: block; margin-block-start: 10px; }
+main > .application-settings-section + .sectionTitle { margin-block-start: 24px; }
+.sectionTitle input[type=search] { max-inline-size: 320px; }
+.application-settings-section-body .engineGrid .engineCard { justify-self: stretch; white-space: normal; }
+.application-settings-section-body .teamForm { margin: 0; }
+.teamForm select:not(.projectChoice), .feedFilters select { flex-shrink: 0; }
+.application-settings-section-body .teamForm > input { flex: 1 1 180px; }
+.application-settings-section-body .teamForm { flex-wrap: wrap; }
+.application-settings-section-body .hostDetails > div:has(a) { grid-column: auto; }
+.application-settings-section-body .hostDetails { grid-template-columns: repeat(auto-fit,minmax(min(205px,100%),1fr)); }
+.application-settings-section-body .deploymentEvent strong { min-inline-size: 0; }
+.application-settings-section-body .deploymentEvent strong > a { display: inline-block; padding-block: 5px; }
+.application-settings-section-body .roleHelp { margin: 0; }
+.sidebar .nav-context-menu .contextTitle { font-size: 14px; font-weight: 600; color: var(--color-fg); }
+.application-settings-section > header button.settings-section-toggle {
+  padding: 0; color: inherit; font-weight: inherit; border: 0; background: transparent; box-shadow: none;
+}
+.settings-section-toggle[aria-expanded=false] svg { transform: rotate(-90deg); }
+.application-settings-section-body[hidden] { display: none; }
+.application-settings-section:has(> [hidden]) > header { padding-block-end: 4px; }
+.projectHeading { margin-block-end: 24px; }
+.projectHeading .resourceSource { margin: 6px 0 0; }
+.sidebar .nav-context-menu { padding-block-start: 10px; }
+.sidebar .nav-context-menu h3 { margin-block: 14px 6px; overflow-wrap: anywhere; }
+.sidebar .nav-context-menu a { font-size: 13px; padding-block: 8px; gap: 10px; }
+.nav-context-menu hr { border: none; border-block-start: 1px solid var(--color-hairline); margin: 9px 10px; }
+.nav-children { display: grid; margin: 5px 0 8px 20px; border-inline-start: 1px solid var(--edge); }
+.nav-children button {
+  background: none;
+  padding: 5px 14px;
+  border: 0;
+  border-radius: 0;
+  text-align: start;
+  color: var(--color-fg-dim);
+  box-shadow: none;
+  font-weight: 450;
+  font-size: 12px;
+  min-block-size: 0;
+  justify-content: start;
+}
+.nav-children button:hover { color: var(--color-brand-light); }
+.projectPicker { max-inline-size: 210px; min-inline-size: 0; font-size: 13px; }
+.toolbar:has(.projectPicker) .crumbs { display: none; }
+.sourceField, .rowActions, .formActions, .domainName { display: flex; align-items: center; gap: 8px; }
+.sourceField { align-items: end; }
+.sourceField label { flex: 1; }
+.sourceField > button { margin-block-end: 2px; }
+.rowActions, .formActions { justify-content: end; flex-wrap: wrap; }
+.rowActions { gap: 2px; }
+.copyField { position: relative; }
+.copyField [role=status] {
+  z-index: 1;
+  position: absolute;
+  inset-block-end: 100%;
+  inset-inline-end: 0;
+  background: var(--color-fg);
+  color: var(--color-panel);
+  padding: 4px 8px;
+  font-size: 12px;
+  border-radius: 5px;
+  white-space: nowrap;
+}
+.domainsTable { border: 1px solid var(--color-hairline); border-radius: 8px; container: domains / inline-size; }
+.domainsTable > .empty { padding: 16px; }
+.domainGrid { grid-template-columns: minmax(0,2fr) 70px minmax(0,1.1fr) minmax(0,1fr) 106px; font-size: 13px; }
+.domainName { flex-wrap: wrap; }
+.domainName a { font-weight: 550; text-decoration: none; }
+.domainName a:hover { text-decoration: underline; }
+.domainName svg { inline-size: 13px; color: var(--color-fg-faint); }
+.domainEntry + .domainEntry { border-block-start: 1px solid var(--color-hairline); }
+.domainEntry:hover { background: var(--card-bg); }
+.domainEntry > :is(.verifyHelp,p) { padding: 0 16px 12px; }
+.domainGrid > :last-child { text-align: end; }
+.domainGrid .bare { padding: 6px; }
+.record { display: grid; grid-template-columns: auto minmax(0,1fr) minmax(0,2fr) auto; gap: 10px; align-items: center; }
+.overviewPanels .application-settings-section-body { display: flex; flex-direction: column; flex: 1; gap: 8px; }
+.overviewPanels .application-settings-section > header { min-block-size: 44px; }
+.overviewPanels .application-settings-section { margin: 0; align-items: stretch; flex-direction: column; font-variant-numeric: tabular-nums; }
+.metricTrend { margin-block-start: 12px; }
+.metricTrend svg { display: block; inline-size: 100%; block-size: 72px; color: var(--accent); margin-block-end: 6px; }
+.metrics .details > div + div .metricTrend svg { color: var(--chart-live); }
+.metrics dt .lucide { margin-inline-end: 4px; }
+.metrics .details { grid-template-columns: repeat(auto-fit,minmax(min(210px,100%),1fr)); }
+.metrics .details > div { border-radius: 8px; padding: 16px; }
+.login .authPanel { background: var(--color-panel); padding: clamp(18px,5vw,32px); border: 1px solid var(--color-hairline); border-radius: 14px; box-shadow: var(--shadow); inline-size: min(100%,420px); }
+.authPanel .wordmark { margin-block-end: 24px; }
+@container domains (max-width: 770px) {
+  .domainGrid.data-table-header { display: none; }
+  .domainGrid.data-table-row { grid-template-columns: minmax(0,1fr) auto; padding: 12px; gap: 6px; }
+  .domainName { grid-column: 1/-1; }
+  .domainGrid > :nth-child(4) { grid-column: 1; }
+  .domainGrid .rowActions { grid-area: 3/2/5/3; align-self: end; }
+  .domainGrid > .dns { grid-column: 1; }
+}
+@container content (min-width: 1000px) {
+  .editor .engineGrid { grid-template-columns: repeat(5, minmax(0,1fr)); }
+  .editor .engineGrid .engineCard { padding: 13px; gap: 10px 6px; }
+}
+@container content (max-width: 999px) and (min-width: 800px) {
+  .editor .engineGrid { grid-template-columns: repeat(6,minmax(0,1fr)); }
+  .editor .engineGrid .engineCard { grid-column: span 2; }
+  .editor .engineGrid .engineCard:nth-last-child(-n+2) { grid-column: span 3; }
+}
+@container content (max-width: 580px) {
+  .application-settings-section > header { gap: 8px; }
+  .application-settings-section-body.editor { padding: 12px; }
+  .application-settings-section-body .pair { grid-template-columns: minmax(0,1fr); }
+  .sourceField { flex-wrap: wrap; }
+  .sourceField > label { flex-basis: 55%; }
+  .record { grid-template-columns: minmax(0,1fr) auto; }
+  .record > :nth-child(2) { grid-column: 1/-1; }
+}
+@media (max-width: 900px) {
+  .toolbar:has(.projectPicker) .scope { display: none; }
+  .projectPicker { flex: 1; width: 0; }
+}

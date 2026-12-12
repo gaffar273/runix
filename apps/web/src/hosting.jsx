@@ -1,3 +1,4 @@
+import { SettingsSection } from "./coolify/settings.jsx";
 import React, { useActionState, useEffect, useState } from "react";
 import { api, useMe } from "./auth.jsx";
 import { copyTextToClipboard } from "./coolify/clipboard.js";
@@ -37,12 +38,10 @@ export function QuickLink({ project }) {
 
   if (!admin) return null;
   const enabled = link && !["off", "loading"].includes(link.status);
-  return <section className="card editor quickLink">
-    <div className="sectionTitle">
-      <h2>Temporary public link</h2>
-      {enabled ? <button className="quiet" disabled={busy} onClick={() => change("DELETE")}>Stop sharing</button> :
+  return <SettingsSection title="Temporary public link" actions={<>{enabled ?
+         <button className="quiet" disabled={busy} onClick={() => change("DELETE")}>Stop sharing</button> :
         <button className="quiet" disabled={busy || !link || link.status === "loading"} onClick={() => change("PUT")}>{busy ? "Starting…" : "Get a public link"}</button>}
-    </div>
+    </>}>
     {enabled && <div className="resourceActions" aria-live="polite">
       <ShareLink link={link} />
       {link.status === "connected" && <button className="quiet" onClick={() => copyTextToClipboard(link.url)}>Copy link</button>}
@@ -51,7 +50,7 @@ export function QuickLink({ project }) {
     <small className="empty">Anyone with the link can visit. The URL changes when the tunnel restarts.
       For production, use <a href="#settings/tailscale">Tailscale Funnel</a> or a domain.</small>
     {error && <p role="alert">{error} <button className="quiet" onClick={() => setLink({ status: "loading" })}>Refresh</button></p>}
-  </section>;
+  </SettingsSection>;
 }
 
 function PauseNotice({ deadline, automatic }) {
@@ -134,13 +133,12 @@ export function HostingStatus() {
     refresh();
     return () => { current = false; clearTimeout(timer); };
   }, []);
-  return <section className="card editor">
-    <h2>Hosting status</h2>
+  return <><SettingsSection title="Server health">
     {error && <p role="alert">Status unavailable. Check Docker and the host connection. {error}</p>}
     {!data && !error && <p>Checking host…</p>}
     {data && !error && <>
       {!data.docker && <p role="alert">Docker is unreachable. Check Docker Desktop on the host.</p>}
-      <dl className="details">
+      <dl className="details hostDetails">
         <div><dt>Docker</dt><dd>{data.docker ? "Running" : "Unavailable"}</dd></div>
         <div><dt>Windows sleep</dt><dd>{({ awake: "Keep awake enabled", monitoring: "Monitoring", "sleeping-soon": "Sleep expected soon" })[data.power] ??
           <>Run <code>.\install.ps1 -KeepAwake</code> on the host to keep it awake while hosting.</>}</dd></div>
@@ -149,7 +147,9 @@ export function HostingStatus() {
           <div key={f.name}>{f.url ? <a href={f.url} target="_blank" rel="noreferrer">{f.hostname}</a> : f.name} · {f.status}</div>) : "Off"}</dd></div>
       </dl>
       <PowerWarning manage />
-      <h3>Apps and public links</h3>
+    </>}
+  </SettingsSection>
+  {data && !error && <SettingsSection title="Apps and public links" actions={<span className="total">{data.projects.length}</span>}>
       <small className="empty">Local apps show container or static file status. Remote apps show the last deployment state.</small>
       {!data.projects.length && <p className="empty">No projects yet.</p>}
       {data.projects.map(p => <div className="domainRow" key={p.id}>
@@ -157,6 +157,5 @@ export function HostingStatus() {
           {p.share && <div>Public link · <ShareLink link={p.share} /></div>}</div>
         <a href={p.url} target="_blank" rel="noreferrer">Open ↗</a>
       </div>)}
-    </>}
-  </section>;
+  </SettingsSection>}</>;
 }

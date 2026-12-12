@@ -1,4 +1,6 @@
-import { HardDrive, Plus, Server } from "lucide-react";
+import { SettingsSection } from "./coolify/settings.jsx";
+import { PageHeader, ResourceDialog } from "./resources.jsx";
+import { ArrowUpRight, HardDrive, KeyRound, Network, Plus, Server } from "lucide-react";
 import React, { useEffect, useState } from "react";
 import { api, useMe } from "./auth.jsx";
 import { copyTextToClipboard } from "./coolify/clipboard.js";
@@ -26,8 +28,10 @@ export function ServerPicker({ mode }) {
 
 const size = bytes => (Number(bytes) / 2 ** 30).toFixed(1) + " GiB";
 
-export function Servers() {
-  const [rows, setRows] = useState([]);
+export function Servers({ projects }) {
+  const [query, setQuery] = useState("");
+  const [rows, setRows] = useState(null);
+  const local = projects.filter(p => !p.server_id);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
   const [adding, setAdding] = useState(false);
@@ -63,18 +67,30 @@ export function Servers() {
       run(s.id, () => api("/servers/" + s.id, "DELETE"));
     }
   }
+  const filtered = rows?.filter(s => [s.name, s.host, s.domain].some(value => value.toLowerCase().includes(query.trim().toLowerCase())));
   return <>
-    <div className="projectTitle workspaceTitle"><h1>Servers</h1>
-      {!adding && <button onClick={() => setAdding(true)}><Plus />Add server</button>}
+    <PageHeader title="Servers" description="Choose where Runix builds and runs your projects.">
+      <button disabled={!!busy} onClick={() => { setError(""); setHttps(true); setAdding(true); }}><Plus />Add server</button>
+    </PageHeader>
+    <SettingsSection title={<><HardDrive /> Local server <span className="total">Default</span></>} actions={<a href="#settings/hosting">Hosting status <ArrowUpRight /></a>}>
+      <p className="empty">New projects run here unless you select a remote server.</p>
+      <div className="actions">{local.slice(0, 6).map(p => <a className="actionLink" key={p.id} href={"#project/" + p.id}>{p.name}</a>)}
+        {local.length > 6 && <a href="#overview">View projects</a>}
+        {!local.length && <a href="#new" className="actionLink"><Plus />New project</a>}</div>
+    </SettingsSection>
+    <div className="sectionTitle">
+      <h2>Remote servers {rows && <span className="total">{rows.length}</span>}</h2>
+      {!!rows?.length && <input type="search" aria-label="Search servers" placeholder="Search servers…" value={query} onChange={event => setQuery(event.target.value)} />}
     </div>
-    <div className="card localServer"><HardDrive /><div><h2>Local server <span className="badge">Default</span></h2>
-      <p className="empty">Projects run on this machine unless you choose a remote server.</p></div></div>
-    <h2>Remote servers</h2>
-    {!rows.length && !adding && <div className="emptyPanel"><Server /><h2>No remote servers</h2>
-      <p>Connect a Linux server over SSH to build and run apps there.</p></div>}
-    {error && <p role="alert">{error}</p>}
-    {adding && <form className="card editor" onSubmit={submit}>
-      <h2>Connect over SSH</h2>
+    {!rows && !error && <p className="empty">Loading servers…</p>}
+    {rows?.length === 0 && <div className="resourceSteps">
+      <div><Server /><h3>Prepare a Linux host</h3><p>Install Docker and give your SSH user access to it without sudo.</p></div>
+      <div><Network /><h3>Point your domain</h3><p>Set a wildcard DNS record for app subdomains on the server.</p></div>
+      <div><KeyRound /><h3>Connect over SSH</h3><p>Add the server, install the generated public key and check the connection.</p></div>
+    </div>}
+    {error && !adding && <p role="alert">{error}</p>}
+    {adding && <ResourceDialog title="Connect over SSH" busy={!!busy} onClose={() => { setError(""); setAdding(false); }}>
+      <form className="editor" onSubmit={submit}>
       <div className="pair">
         <label>Server name<input name="name" required maxLength="80" placeholder="Production" /></label>
         <label>Host or IP address<input name="host" required placeholder="203.0.113.10" /></label>
@@ -94,14 +110,16 @@ export function Servers() {
         <option value="http">HTTP only · private LAN</option>
       </select></label>
       {!https && <label>HTTP port<input type="number" name="httpPort" min="1" max="65535" required defaultValue="80" /></label>}
+      {error && <p role="alert">{error}</p>}
       <div className="actions"><button disabled={!!busy}>Generate SSH key</button>
-        <button className="quiet" type="button" onClick={() => setAdding(false)}>Cancel</button></div>
-    </form>}
-    {rows.map(s => <section className="card editor" key={s.id}>
-      <h2><Server /> {s.name}</h2>
-      <p>{s.username}@{s.host} · SSH port {s.port} · {s.projects} projects</p>
+        <button className="quiet" type="button" disabled={!!busy} onClick={() => { setAdding(false); setError(""); }}>Cancel</button></div>
+    </form></ResourceDialog>}
+    {!!rows?.length && !filtered.length && <p className="empty">No matching servers.</p>}
+    {filtered?.map(s => <SettingsSection key={s.id} title={<><Server /> {s.name}</>} actions={<span className={"deploymentStatus " + (s.error ? "failed" : s.checked_at ? "live" : "queued")}>
+          <i />{s.error ? "Check failed" : s.checked_at ? "Online" : "Waiting for SSH key"}</span>}>
       <dl className="details">
-        <div><dt>Health</dt><dd>{s.error ? "Check failed" : s.checked_at ? "Online" : "Waiting for SSH key"}</dd></div>
+        <div><dt>SSH</dt><dd>{s.username}@{s.host}:{s.port}</dd></div>
+        <div><dt>Projects</dt><dd>{s.projects}</dd></div>
         <div><dt>Apps</dt><dd>{s.https ? "https" : "http"}://*.{s.domain}{s.http_port !== 80 && ":" + s.http_port}</dd></div>
         {s.docker_version && <><div><dt>Docker</dt><dd>{s.docker_version}</dd></div>
           <div><dt>Root disk</dt><dd>{size(s.disk_available)} free of {size(s.disk_total)}</dd></div></>}
@@ -122,6 +140,6 @@ export function Servers() {
         })}>{busy === s.id ? "Working…" : "Check server"}</button>
         <button className="quiet" disabled={!!busy || s.projects > 0} onClick={() => remove(s)}>Remove</button>
       </div>
-    </section>)}
+    </SettingsSection>)}
   </>;
 }

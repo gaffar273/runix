@@ -5,6 +5,7 @@ import { Activity, ChevronDown, ChevronRight, Database, LayoutDashboard, Layers3
 import { logout, useMe } from "./auth.jsx";
 import { manages } from "./teams.jsx";
 
+import { ContextMenu, sectionPages, projectPages, currentProjectPage } from "./coolify/settings.jsx";
 import { Mark } from "./brand.jsx";
 import { ProjectMark } from "./catalog.jsx";
 
@@ -30,7 +31,7 @@ function Popover({ label, button, children, className = "" }) {
   </div>;
 }
 
-export function Navigation({ pages, projects, teams, scope, openTeam, route, nextTheme, changeTheme, sections, project }) {
+export function Navigation({ databaseSections, pages, projects, teams, scope, openTeam, route, nextTheme, changeTheme, project }) {
   const user = useMe();
   const name = user?.root ? "Server key" : user?.name || user?.email || "Account";
   const spaces = [{ id: "all", name: "All workspaces" }, { id: "personal", name: "Personal" }, ...teams];
@@ -61,23 +62,28 @@ export function Navigation({ pages, projects, teams, scope, openTeam, route, nex
       openSearch();
     }
   });
+  const database = route.startsWith("database/");
+  const sections = project ? projectPages(project) : database ? sectionPages(route.split("/").slice(0, 2).join("/"), databaseSections) :
+    active === "settings" ? sectionPages("settings", pages) : [];
+  const title = project?.name || (database ? "Database" : "Settings");
+  const currentSection = sections.length ? currentProjectPage(sections, route) : null;
   const entries = [...links, ...(manages(current.role ?? "owner") ? [["new", "New project"]] : []),
-    ...(project && !project.preview_number && manages(project.role) ? sections.map(([slug, label]) =>
-      ["project/" + project.id + "/settings/" + slug, project.name + " / " + label]) : []),
+    ...sections.map(({ path, label }) => [path, title + " / " + label]),
     ...projects.map(item => ["project/" + item.id, item.name]),
-    ...pages.map(([slug, title]) => ["settings/" + slug, "Settings / " + title])];
+    ...(active === "settings" ? [] : pages.map(([slug, title]) => ["settings/" + slug, "Settings / " + title]))];
   const results = entries.filter(([, label]) => label.toLowerCase().includes(search.trim().toLowerCase())).slice(0, 12);
 
   const label = links.find(([path]) => path === active)?.[1];
   const child = project?.name || (route === "new" ? "New project" : route.startsWith("database/") ? "Database" : "");
   const sidebar = <aside className="sidebar" onClick={e => {
-    if (e.target.closest("a, .popBody button")) drawer.current?.close();
+    if (e.target.closest("a, .popBody button, .nav-children button")) drawer.current?.close();
   }}>
     <div className="brandLine">
       <a className="wordmark" href="#overview" aria-label="Runix home"><Mark />Runix</a>
       {compact && <button className="bare" aria-label="Close navigation" onClick={() => drawer.current.close()}><X /></button>}
     </div>
     <div className="sideScroll">
+      {currentSection ? <ContextMenu project={project} title={title} back={database} pages={sections} route={route} /> : <>
       <nav aria-label="Workspace">
         {links.map(([path, title]) => {
           const Icon = icons[path];
@@ -85,7 +91,7 @@ export function Navigation({ pages, projects, teams, scope, openTeam, route, nex
             {path === "overview" && <h3>Workspace</h3>}
             {path === "databases" && <h3>Infrastructure</h3>}
             {path === "teams" && <h3>Manage</h3>}
-            <a aria-current={active === path && !child ? "page" : undefined} href={"#" + path}><Icon />{title}</a>
+            <a aria-current={active === path && (!child || path === "databases") ? "page" : undefined} href={"#" + path}><Icon />{title}</a>
           </React.Fragment>;
         })}
       </nav>
@@ -95,6 +101,7 @@ export function Navigation({ pages, projects, teams, scope, openTeam, route, nex
           <ProjectMark id={p.id}/><span>{p.name}</span></a>)}
         {inScope.length > 6 && <a href="#overview">View all projects <ChevronRight /></a>}
       </nav>}
+      </>}
     </div>
     <Popover className="account" label="Account menu" button={<>
       <span className="accountPic">{name.slice(0,1).toUpperCase()}</span>
@@ -118,7 +125,12 @@ export function Navigation({ pages, projects, teams, scope, openTeam, route, nex
       </Popover>
       {child && <div className="crumbs">
         <a href={"#" + active}>{label}</a><ChevronRight /><span>{child}</span>
+        {currentSection && <><ChevronRight /><span>{currentSection.label}</span></>}
       </div>}
+      {currentSection && (compact || collapsed) && <select className="projectPicker" aria-label={title + " configuration"}
+        value={currentSection.path} onChange={e => { location.hash = e.target.value; }}>
+        {sections.map(({ path, label }) => <option key={path} value={path}>{label}</option>)}
+      </select>}
       <button className="quickFind quiet" aria-label="Search Runix" onClick={openSearch}><Search /><span>Search Runix…</span><kbd>{mac ? <Command /> : "Ctrl"} K</kbd></button>
       <button className="bare" aria-label={"Switch to " + nextTheme + " theme"} title={"Switch to " + nextTheme + " theme"}
         onClick={changeTheme}>{nextTheme === "light" ? <Sun /> : <Moon />}</button>

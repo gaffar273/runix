@@ -1,6 +1,8 @@
 import React, { useEffect, useState, useSyncExternalStore } from "react";
 
-import { Mark, StackArt } from "./brand.jsx";
+import { ResourceDialog } from "./resources.jsx";
+import { SettingsSection, CopyButton } from "./coolify/settings.jsx";
+import { Mark } from "./brand.jsx";
 
 const storageKey = "runix-api-key";
 const readKey = () => localStorage.getItem(storageKey);
@@ -89,7 +91,6 @@ function AuthForm({ mode, config, onMode }) {
   return <main className="login">
     <div className="authPanel">
     <div className="wordmark"><Mark />Runix</div>
-    <StackArt />
     <h1>{titles[mode]}</h1>
     {setup && !needsKey && <p className="empty">Create your first administrator account on this computer. Other devices need the setup key.</p>}
     {needsKey && <p className="empty">Create the first administrator account with the setup key printed by the installer.
@@ -156,14 +157,14 @@ export function Account() {
     } catch (err) { setMessage(err.message); }
     finally { setBusy(false); }
   }
-  return <section className="card editor">
-    <h2>Account</h2>
+  return <><SettingsSection title="Account">
     <dl className="details">
       <div><dt>Signed in as</dt><dd>{user.root ? "The server key (RUNIX_API_KEY): every project on this server" : <>{user.name && <>{user.name} · </>}{user.email}</>}</dd></div>
       {!user.root && <div><dt>Role</dt><dd>{user.admin ? "Admin" : "Member"}</dd></div>}
       {user.limits && <div><dt>Limits</dt><dd>Up to {user.limits.projects} projects, {user.limits.memoryLimitMb} MB memory and {user.limits.cpuLimit} CPU per project</dd></div>}
     </dl>
-    {!user.root && <details><summary>Change password</summary>
+  </SettingsSection>
+    {!user.root && <SettingsSection title="Password">
       <form className="editor nested" onSubmit={changePassword}>
         <label>Current password<input required type="password" name="currentPassword" autoComplete="current-password" /></label>
         <label>New password<input required type="password" name="newPassword" minLength={8} maxLength={200} autoComplete="new-password" /></label>
@@ -171,11 +172,12 @@ export function Account() {
         <button disabled={busy}>Change password</button>
         {message && <p role="status">{message}</p>}
       </form>
-    </details>}
-  </section>;
+    </SettingsSection>}
+  </>;
 }
 
 export function AdminSettings() {
+  const [query, setQuery] = useState("");
   const user = useMe();
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
@@ -192,8 +194,9 @@ export function AdminSettings() {
     catch (err) { setError(err.message); }
     finally { setBusy(false); }
   }
-  return <section className="card editor">
-    <h2>Users</h2>
+  const matches = data?.users.filter(item => [item.email, item.name].some(value =>
+    (value || "").toLowerCase().includes(query.trim().toLowerCase())));
+  return <><SettingsSection title="Registration">
     {data && <label className="toggle">
       <input type="checkbox" checked={data.signupOpen} disabled={busy}
         onChange={event => run(() => api("/admin/settings", "PATCH", { signupOpen: event.target.checked }))} />
@@ -201,7 +204,11 @@ export function AdminSettings() {
       <small className="empty">Every account can run its own apps on this server. Leave this off unless you trust who signs up.</small>
     </label>}
     {error && <p role="alert">{error}</p>}
-    {data?.users.map(item => <div className="repoRow" key={item.id}>
+  </SettingsSection>
+  <SettingsSection title="Users" actions={<span className="total">{matches?.length}</span>}>
+    <input type="search" aria-label="Search users" placeholder="Search by name or email…" value={query} onChange={e => setQuery(e.target.value)} />
+    {matches?.length === 0 && <p className="empty">No matching users.</p>}
+    {matches?.map(item => <div className="repoRow" key={item.id}>
       <div><strong>{item.name || item.email}</strong> {item.name && <small className="empty">{item.email}</small>}
         {item.is_admin && <small className="badge">Admin</small>}
         <div><small className="empty">{item.projects} project{item.projects === 1 ? "" : "s"} · joined {new Date(item.created_at).toLocaleDateString()}</small></div></div>
@@ -209,10 +216,12 @@ export function AdminSettings() {
         onClick={() => run(() => api("/admin/users/" + item.id, "PATCH", { admin: !item.is_admin }))}>
         {item.is_admin ? "Remove admin" : "Make admin"}</button>}
     </div>)}
-  </section>;
+  </SettingsSection></>;
 }
 
 export function KeySettings() {
+  const [creating, setCreating] = useState(false);
+  const [query, setQuery] = useState("");
   const [keys, setKeys] = useState(null);
   const [secret, setSecret] = useState("");
   const [error, setError] = useState("");
@@ -227,6 +236,7 @@ export function KeySettings() {
     setError("");
     try {
       const { key, ...metadata } = await api("/api-keys", "POST", { name: new FormData(form).get("name") });
+      setCreating(false);
       setSecret(key);
       setKeys(previous => [metadata, ...previous]);
       form.reset();
@@ -245,17 +255,29 @@ export function KeySettings() {
     } catch (err) { setError(err.message); }
     finally { setBusy(false); }
   }
-  return <><form className="card editor" onSubmit={create}>
-    <h2>API keys</h2>
-    <p className="empty">For scripts and CI. <code>runix login</code> creates one for the CLI on its own.</p>
-    <label>Key name<input required maxLength={160} name="name" placeholder="Deployment automation" /></label>
-    <button disabled={busy || !keys}>Create key</button>
-    {secret && <label>Copy this key now. It is shown once.<input readOnly value={secret} onFocus={event => event.target.select()} /></label>}
-  </form>{error && <p role="alert">{error}</p>}
-  {keys?.length === 0 && <p>No stored API keys.</p>}
-  {keys?.map(item => <div className="card resourceTitle" key={item.id}>
+  const matches = keys?.filter(item => item.name.toLowerCase().includes(query.trim().toLowerCase()));
+  return <SettingsSection title="API keys" actions={<button disabled={!keys || busy} onClick={() => {
+    setCreating(true); setSecret(""); setError("");
+  }}>Create key</button>}>
+    <p className="empty">Use an API key for scripts and CI. The CLI creates a key when you run <code>runix login</code>.</p>
+    {creating && <ResourceDialog title="Create API key" busy={busy} onClose={() => { setCreating(false); setError(""); }}>
+      <form className="editor" onSubmit={create}>
+        <label>Key name<input required maxLength={160} name="name" placeholder="Deployment automation" /></label>
+        {error && <p role="alert">{error}</p>}
+        <button disabled={busy}>Create key</button>
+      </form>
+    </ResourceDialog>}
+    {secret && <div className="sourceField">
+      <label>Copy this key now. It is shown once.<input readOnly value={secret} onFocus={event => event.target.select()} /></label>
+      <CopyButton text={secret} label="API key" />
+      <button className="quiet" onClick={() => setSecret("")}>Done</button>
+    </div>}
+    {error && !creating && <p role="alert">{error}</p>}
+    {!!keys?.length && <input type="search" aria-label="Search API keys" placeholder="Search keys…" value={query} onChange={e => setQuery(e.target.value)} />}
+    {matches?.length === 0 && <p className="empty">{keys.length ? "No matching keys." : "No stored API keys."}</p>}
+  {matches?.map(item => <div className="repoRow" key={item.id}>
     <div><strong>{item.name}</strong> <code>{item.prefix}…</code>
       <div>Created {new Date(item.created_at).toLocaleString()} · Last used {item.last_used_at ? new Date(item.last_used_at).toLocaleString() : "never"}</div></div>
     <button className="quiet" disabled={busy} onClick={() => revoke(item)}>Revoke</button>
-  </div>)}</>;
+  </div>)}</SettingsSection>;
 }

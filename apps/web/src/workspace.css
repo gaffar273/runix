@@ -281,7 +281,6 @@ details[open] > summary { margin-block-end: 12px; }
 .metrics .details { grid-template-columns: repeat(auto-fit,minmax(min(270px,100%),1fr)); }
 .metrics .details > div { padding: 22px; border-radius: 12px; border: 1px solid var(--color-hairline); background: var(--color-surface); }
 .metrics dd { font-size: 23px; letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
-.sectionPicker { display: none; }
 .editor fieldset { display: grid; grid-template-columns: minmax(0,1fr); gap: 14px; }
 .editor fieldset.limits { grid-template-columns: repeat(auto-fit,minmax(min(118px,100%),1fr)); }
 .editor legend { padding: 0; margin-block-end: 12px; font-size: 15px; font-weight: 590; }
@@ -292,11 +291,6 @@ details[open] > summary { margin-block-end: 12px; }
 .projectCatalog .deploymentEvent .eventProject { flex-wrap: wrap; }
 .projectCatalog .deploymentEvent .eventProject svg { color: var(--color-brand-light); }
 .projectCatalog .deploymentEvent > small:last-child { font-size: 13px; }
-.configurationLayout { grid-template-columns: 205px minmax(0,1fr); gap: 28px; }
-.quickLink.editor { max-inline-size: none; gap: 10px; }
-.quickLink .sectionTitle { margin: 0; }
-.quickLink .resourceActions { justify-content: start; overflow-wrap: anywhere; }
-.configurationNav .nav { padding: 10px 12px; font-size: 13px; }
 .projectSetup { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1.35fr); gap: 20px; align-items: start; }
 .projectSetup .editor { max-inline-size: none; }
 .localServer { display: flex; align-items: center; gap: 18px; margin-block-end: 32px; }
@@ -357,9 +351,6 @@ main.login { max-inline-size: none; min-block-size: 100dvh; margin: 0; display: 
   .teamLayout, .projectSetup { grid-template-columns: minmax(0,1fr); gap: 12px; }
   .projectsGrid.list .projectCard { grid-template-columns: minmax(0,1fr) minmax(0,.9fr); }
   .list .sourceRow { display: none; }
-  .configurationLayout { grid-template-columns: minmax(0,1fr); gap: 12px; }
-  .configurationNav { display: none; }
-  .sectionPicker { display: block; }
 }
 @container content (max-width: 660px) {
   .catalogControls { display: grid; grid-template-columns: minmax(0,1fr) auto; }
