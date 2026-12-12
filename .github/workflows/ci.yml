@@ -55,6 +55,8 @@ jobs:
       - name: Check shell scripts and the Compose file
         run: |
           bash -n infra/install.sh
+          bash -n infra/rolling-update.sh
+          bash .github/e2e/rolling-update.sh
           sh -n install.sh
           for script in infra/docker/*.sh; do sh -n "$script"; done
           docker compose --env-file runix.env.example config --quiet
@@ -73,6 +75,10 @@ jobs:
       - name: Check pull request previews and team permissions
         timeout-minutes: 4
         run: node .github/e2e/previews.mjs
+
+      - name: Verify socket activation and temporary listeners
+        timeout-minutes: 2
+        run: bash .github/e2e/listeners.sh
 
       - name: Boot the API and call it
         run: |
@@ -167,7 +173,7 @@ jobs:
           SSH_USER: ${{ vars.RUNIX_SSH_USER }}
         run: |
           # The installer updates in place: it pulls main, installs dependencies, builds,
-          # migrates and restarts the services. Secrets and data on the VM are kept.
+          # migrates and switches traffic after readiness checks. Secrets and data on the VM are kept.
           # Its summary prints the setup key (64 hex characters) and this log can be public,
           # so long hex strings and Runix keys are masked before anything reaches the log.
           set -o pipefail

@@ -169,7 +169,9 @@ app.get<{ Params: { id: string } }>("/projects/:id/deployments", async (req) => 
 });
 
 // Used by systemd, uptime monitors and load balancers: healthy only when its dependencies are.
+const standby = process.env.RUNIX_STANDBY === "1";
 app.get("/health", async (_req, reply) => {
+  reply.header("X-Runix-Listener", standby ? "standby" : "primary");
   const checks = await Promise.allSettled([db.query("SELECT 1"), redis.ping()]);
   const [postgres, cache] = checks.map(check => check.status === "fulfilled" ? "ok" : "down");
   return reply.code(postgres === "ok" && cache === "ok" ? 200 : 503).send({ postgres, redis: cache });
@@ -460,17 +462,24 @@ app.get<{ Params: { id: string } }>("/deployments/:id/logs", { schema: { params:
 });
 
 async function start() {
-  await migrate();
-  await prepareNetwork(await loadInstanceId());
+  if (!standby) await migrate();
+  const instance = await loadInstanceId();
   await redis.connect();
-  ensureTunnel().catch(error => app.log.error(error, "Could not start the tunnel connector"));
-  startFunnels(redis);
-  reconcileShares();
-  setInterval(reconcileShares, 60_000).unref();
-  startPreviewJobs(id => deleteProject(id, true), app.log);
-  resumeDatabases(message => app.log.info(message)).catch(error => app.log.error(error, "Could not resume database provisioning"));
-  // Loopback behind Caddy on a host install; API_HOST=0.0.0.0 when Caddy runs in another container.
-  await app.listen({ port: Number(process.env.API_PORT) || 4000, host: process.env.API_HOST || "127.0.0.1" });
+  // The temporary HTTP listener shares the database, never the maintenance jobs.
+  if (!standby) {
+    await prepareNetwork(instance);
+    ensureTunnel().catch(error => app.log.error(error, "Could not start the tunnel connector"));
+    startFunnels(redis);
+    reconcileShares();
+    setInterval(reconcileShares, 60_000).unref();
+    startPreviewJobs(id => deleteProject(id, true), app.log);
+    resumeDatabases(message => app.log.info(message)).catch(error => app.log.error(error, "Could not resume database provisioning"));
+  }
+  // systemd holds the listening socket across restarts. Fastify forwards Node's fd option.
+  const listener = process.env.LISTEN_PID === String(process.pid) && process.env.LISTEN_FDS === "1"
+    ? { fd: 3, host: "127.0.0.1" }
+    : { port: Number(process.env.API_PORT) || 4000, host: process.env.API_HOST || "127.0.0.1" };
+  await app.listen(listener);
 }
 
 start().catch((error) => {

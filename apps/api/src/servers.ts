@@ -63,6 +63,7 @@ export function registerServers(app: FastifyInstance) {
     return reply.code(204).send();
   });
 
+  if (process.env.RUNIX_STANDBY === "1") return;
   let running = false;
   const timer = setInterval(async () => {
     if (running) return;

@@ -1,18 +1,35 @@
 # CI/CD for Runix itself
 
-`.github/workflows/ci.yml` has two jobs:
+`.github/workflows/ci.yml` has three jobs.
 
 - **check** runs on every push and pull request: installs dependencies, type-checks, builds the
   dashboard and the CLI package, checks `install.sh`, runs every migration on a fresh Postgres
   (twice, so a migration that cannot run again fails here instead of on the server), boots the API
   and calls it.
-- **deploy** runs after `check` passes on a push to `main`: it connects to the server over SSH and
-  runs the installer, which updates Runix in place (pulls `main`, installs, builds, migrates,
-  restarts the services; secrets and data stay). Then it waits for `https://<domain>/api/health`.
-  Deploys run one at a time.
+- **images** builds the multi-platform Docker images.
+- **deploy** runs after `check` passes on a push to `main`. It runs the native installer over SSH,
+  then checks `https://<domain>/api/health`. Deploys run one at a time.
 
 Apps deployed *on* Runix do not need this: pushes to their repositories deploy them through the
 GitHub App (Settings → GitHub).
+
+## How native updates handle traffic
+
+On an existing systemd installation the installer starts a temporary API and proxy on
+loopback ports 14000 and 18080. Leave both ports free. Caddy reloads in place. The installer
+checks both routes through Caddy before replacing the primary processes and again before
+stopping the temporary services. The worker restarts last and consumes jobs as a single instance.
+Custom Caddy routes must honor `RUNIX_API_UPSTREAM` and `RUNIX_PROXY_UPSTREAM`.
+
+The first upgrade transfers loopback ports 4000 and 8080 to systemd while Caddy uses the
+temporary services. Later restarts queue new local connections on the systemd sockets.
+Long-lived streams may reconnect. The checkout, dependencies, Postgres and Redis are shared,
+so keep migrations backward compatible. This process does not roll back code or database changes.
+
+If the primary fails to start, the temporary listeners stay available. Check
+`journalctl -u runix@api -u runix@proxy -u runix-standby@api -u runix-standby@proxy -u caddy`,
+fix the cause and rerun the installer. Avoid stopping the temporary units or rebooting during
+recovery. The routing override in `/run/runix-upstreams.env` is temporary.
 
 ## Turn on deploys
 

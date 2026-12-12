@@ -91,6 +91,8 @@ case "${ID:-} ${ID_LIKE:-}" in
   *) die "This installer supports Ubuntu and Debian. For other systems follow infra/hosting.md." ;;
 esac
 command -v systemctl >/dev/null && [ -d /run/systemd/system ] || die "systemd is required"
+exec 9>/run/runix-install.lock
+flock -n 9 || die "Another Runix update is in progress"
 case "$(uname -m)" in x86_64|aarch64|arm64) ;; *) die "Unsupported CPU architecture: $(uname -m)" ;; esac
 
 # A rerun keeps the mode and the domain from the existing configuration.
@@ -133,7 +135,7 @@ info "Memory: ${mem_mb} MB, free disk: ${disk_gb} GB"
 step "Installing base packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq ca-certificates curl git gnupg openssl debian-keyring debian-archive-keyring apt-transport-https >/dev/null
+apt-get install -y -qq ca-certificates curl git gnupg openssl rsync debian-keyring debian-archive-keyring apt-transport-https >/dev/null
 
 if [ "$MAKE_SWAP" = 1 ] && [ "$mem_mb" -lt 2500 ] && [ -z "$(swapon --show --noheadings)" ]; then
   step "Adding a 2 GB swap file (small VM; builds need the headroom)"
@@ -268,7 +270,19 @@ chmod 600 /etc/caddy/runix.env
 
 # ---------------------------------------------------------------------------------------------
 step "Installing dependencies and building the dashboard"
-as_runix "npm ci --no-audit --no-fund --loglevel=error && npm run build:web --silent" >/dev/null
+# Keep the served dashboard in place while Vite empties its output directory.
+as_runix 'set -e
+  npm ci --no-audit --no-fund --loglevel=error
+  mkdir -p tmp
+  stage=$(mktemp -d "$PWD/tmp/web.XXXXXXXX")
+  npm run build --silent --workspace @runix/web -- --outDir "$stage"
+  archive=$(cd apps/cli && npm pack --silent --pack-destination "$stage")
+  mv "$stage/$archive" "$stage/runix-cli.tgz"
+  test -s "$stage/index.html"
+  chmod 755 "$stage"
+  mkdir -p apps/web/dist
+  rsync -a --delay-updates --delete-after "$stage/" apps/web/dist/
+  rm -r "$stage"' >/dev/null
 info "Dashboard built"
 
 step "Starting Postgres and Redis"
@@ -284,23 +298,15 @@ step "Starting Runix services"
 install -d -m 755 /usr/local/lib/runix-journal
 install -m 644 "$DIR/infra/journal.mjs" "$DIR/apps/api/src/service-events.ts" /usr/local/lib/runix-journal/
 install -m 644 "$DIR/infra/runix-journal.service" /etc/systemd/system/
-install -m 644 "$DIR/infra/runix@.service" /etc/systemd/system/runix@.service
-if [ "$DIR" != /srv/runix ]; then
-  sed -i "s#/srv/runix#${DIR}#g" /etc/systemd/system/runix@.service
-fi
-systemctl daemon-reload
-systemctl enable runix-journal >/dev/null 2>&1
-systemctl restart runix-journal
-systemctl enable runix@api runix@worker runix@proxy >/dev/null 2>&1
-# restart, not start: a rerun must pick up the new code.
-systemctl restart runix@api runix@worker runix@proxy
-for _ in $(seq 1 60); do
-  curl -fsS http://127.0.0.1:4000/health >/dev/null 2>&1 && break
-  sleep 1
+for unit in runix@.service runix-standby@.service; do
+  install -m 644 "$DIR/infra/$unit" "/etc/systemd/system/$unit"
+  if [ "$DIR" != /srv/runix ]; then
+    sed -i "s#/srv/runix#${DIR}#g" "/etc/systemd/system/$unit"
+  fi
 done
-curl -fsS http://127.0.0.1:4000/health >/dev/null 2>&1 \
-  || die "The API did not become healthy. See: journalctl -u runix@api -n 50"
-info "API, worker and proxy are running"
+source "$DIR/infra/rolling-update.sh"
+install_listener api 4000
+install_listener proxy 8080
 
 if [ "$MODE" = public ]; then step "Configuring Caddy (HTTPS)"; else step "Configuring Caddy (plain HTTP, $MODE mode)"; fi
 if [ -f /etc/caddy/Caddyfile ] && ! grep -q 'runix' /etc/caddy/Caddyfile; then
@@ -316,15 +322,19 @@ for pair in "$caddyfile:Caddyfile" "runix-common.caddy:runix-common.caddy"; do
   rm -f "$target.new"
 done
 install -d /etc/systemd/system/caddy.service.d
-printf '[Service]\nEnvironmentFile=/etc/caddy/runix.env\n' > /etc/systemd/system/caddy.service.d/runix.conf
+printf '[Service]\nEnvironmentFile=/etc/caddy/runix.env\nEnvironmentFile=-%s\n' "$upstreams" \
+  > /etc/systemd/system/caddy.service.d/runix.conf
 systemctl daemon-reload
 # Caddy serves the dashboard files directly, so it must be able to reach them.
 chmod o+x "$DIR" "$DIR/apps" "$DIR/apps/web"
 ( set -a; . /etc/caddy/runix.env; set +a
   caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 \
     || caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile ) || die "The generated Caddyfile is invalid"
-systemctl enable caddy >/dev/null 2>&1
-systemctl restart caddy
+step "Updating Runix listeners and worker"
+systemctl enable caddy runix-journal runix@api runix@worker runix@proxy runix-api.socket runix-proxy.socket >/dev/null
+systemctl restart runix-journal
+rollout
+info "API, worker and proxy are running"
 info "Caddy is serving $DOMAIN and *.$DOMAIN"
 
 # A tunnel needs no inbound ports at all; a LAN only plain HTTP.
