@@ -49,7 +49,8 @@ export async function syncProxy(client: PoolClient, provision = false) {
   if (!server) throw new Error("Server was removed");
   if (provision) await ensureProxy(remote.proxy, server.https, server.http_port);
   const { rows } = await client.query(
-    `SELECT p.slug, d.container_name, d.port, h.hostname, h.redirect_www
+    `SELECT p.id, p.slug, d.container_name, d.port, h.hostname, h.redirect_www,
+            p.deployment_mode='compose' AND d.runtime_config->>'stableAlias'='true' AS stable_alias
      FROM projects p JOIN deployments d ON d.id=p.active_deployment_id
      LEFT JOIN domains h ON h.project_id=p.id AND h.verified_at IS NOT NULL
      WHERE p.server_id=$1 AND d.status='live' ORDER BY p.slug, h.hostname`, [remote.id]);
@@ -57,7 +58,14 @@ export async function syncProxy(client: PoolClient, provision = false) {
   const redirects = new Map<string, string>();
   const scheme = server.https ? "https://" : "http://";
   for (const row of rows) {
-    const app = "reverse_proxy " + row.container_name + ":" + row.port;
+    // Stateful Compose releases hand off the same alias. Caddy can keep the request
+    // on its original handler until Docker DNS resolves the ready replacement.
+    const app = row.stable_alias
+      ? `reverse_proxy runix-live-${row.id}.invalid:${row.port} {
+    lb_try_duration 120s
+    lb_try_interval 200ms
+  }`
+      : "reverse_proxy " + row.container_name + ":" + row.port;
     sites.set(row.slug + "." + server.domain, app);
     if (!row.hostname) continue;
     sites.set(row.hostname, app);

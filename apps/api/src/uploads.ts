@@ -26,6 +26,8 @@ export function registerUploads(app: FastifyInstance, redis: ReturnType<typeof c
       schema: { params: { type: "object", properties: { id: { type: "string", format: "uuid" } } } }
     }, async (req, reply) => {
       if (!await canAccess(req, req.params.id)) return reply.code(404).send({ error: "Project not found" });
+      const project = await db.query("SELECT compose_template FROM projects WHERE id=$1", [req.params.id]);
+      if (project.rows[0]?.compose_template) return reply.code(400).send({ error: "Template projects do not accept uploads" });
       const declared = Number(req.headers["content-length"]);
       if (declared > MAX_UPLOAD_BYTES) {
         return reply.code(413).send({ error: `Uploads are limited to ${MAX_UPLOAD_BYTES / 1024 / 1024} MB (RUNIX_UPLOAD_MAX_MB)` });

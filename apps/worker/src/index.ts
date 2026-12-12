@@ -1,4 +1,5 @@
-import { rm } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
+import { deployCompose, recoverCompose } from "./compose.js";
 import { hostname } from "node:os";
 import { projectUrl } from "@runix/shared/domain";
 import { activateDeployment, db, githubRepo, linkedDatabaseEnv, loadInstanceId, migrate, repoToken, withServer } from "@runix/db";
@@ -100,6 +101,7 @@ async function processMessage(redis: RedisClient, messageId: string, deploymentI
       `SELECT d.id, d.project_id, d.commit_sha, d.status, d.source_archive, p.user_id,
               p.server_id, s.domain, s.https, s.http_port, p.slug, p.repo_url, p.branch, p.deployment_mode, p.container_port, p.health_check_path,
               p.env_vars, p.memory_limit_mb, p.cpu_limit, p.pids_limit,
+              p.compose_service, p.compose_auto_port, p.compose_template, p.compose_secret,
               p.install_command, p.build_command, p.start_command
        FROM deployments d JOIN projects p ON d.project_id = p.id LEFT JOIN servers s ON s.id=p.server_id
        WHERE d.id = $1`,
@@ -134,7 +136,11 @@ async function processMessage(redis: RedisClient, messageId: string, deploymentI
     current = controller;
     console.log("Building deployment:", deploymentId);
 
-    if (project.source_archive) {
+    if (project.compose_template) {
+      buildDir = path.resolve("tmp", "builds", deploymentId);
+      await mkdir(buildDir, { recursive: true });
+      appendLog("Preparing the " + project.compose_template + " template\n");
+    } else if (project.source_archive) {
       // A folder uploaded with `runix deploy`. The archive path comes from the API, but is checked anyway.
       const uploads = path.resolve("data", "uploads");
       const archive = path.resolve(project.source_archive);
@@ -172,6 +178,12 @@ async function processMessage(redis: RedisClient, messageId: string, deploymentI
     const envVars: Record<string, string> = { ...project.env_vars ?? {}, ...linked };
     const commands = { install: project.install_command, build: project.build_command, start: project.start_command };
     const options = { envVars, commands, onLog: appendLog, signal: controller.signal };
+    if (project.deployment_mode === "compose") {
+      const checkout = buildDir;
+      await withServer(project.server_id, () => deployCompose(redis, project, checkout, options));
+      appendLog(`\nLIVE AT: ${projectUrl(project.slug, project)}\n`);
+      return;
+    }
     if (project.deployment_mode !== "static" && await isPlainStaticSite(buildDir, commands)) {
       // Activation, routing and rollback all read the project's mode, so the switch is saved.
       await db.query("UPDATE projects SET deployment_mode = 'static' WHERE id = $1", [project.project_id]);
@@ -253,6 +265,7 @@ async function processMessage(redis: RedisClient, messageId: string, deploymentI
 
 /** Repairs state left by a worker that crashed or lost power. Safe to run with several workers. */
 async function recover(redis: RedisClient) {
+  await recoverCompose(redis);
   const stale = await db.query(
     `UPDATE deployments SET status = 'failed', finished_at = NOW(), updated_at = NOW(),
             error_message = 'The worker stopped during this build (crash or restart). Deploy again.'

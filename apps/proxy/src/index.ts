@@ -1,5 +1,6 @@
 import { serverlessResolver } from "./serverless.js";
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { appHost, mappedPort } from "@runix/shared/container";
 import http from "node:http";
 import net from "node:net";
@@ -205,8 +206,29 @@ async function startProxy() {
     return answer && "slug" in answer ? answer.slug : null;
   }
 
+  // Hold incoming requests before opening an upstream connection. A single poller
+  // serves all waiting requests for a project, including WebSocket handshakes.
+  const switching = new Map<string, Promise<RouteTarget | null>>();
+  async function waitForSwitch(slug: string) {
+    const deadline = Date.now() + 120_000;
+    do {
+      await delay(150);
+      if (!await redis.exists("runix:switch:" + slug)) return;
+    } while (Date.now() < deadline);
+    throw new Error("Timed out waiting for Compose services");
+  }
+
   async function resolveRoute(slug: string): Promise<RouteTarget | null> {
-    const cached = await redis.get(routeKey(slug)).catch(() => null);
+    const [cached, pending] = await redis.mGet([routeKey(slug), "runix:switch:" + slug]).catch(() => [null, null]);
+    if (pending) {
+      // Recheck Docker once for the whole group after the switch.
+      let waiting = switching.get(slug);
+      if (!waiting) {
+        waiting = waitForSwitch(slug).finally(() => switching.delete(slug)).then(() => resolveRoute(slug));
+        switching.set(slug, waiting);
+      }
+      return waiting;
+    }
     if (cached) {
       try {
         const target = JSON.parse(cached);
@@ -291,6 +313,7 @@ async function startProxy() {
     });
     try {
       const target = await resolveRoute(slug);
+      if (res.destroyed) return;
       if (!target) {
         countRequest = false;
         res.writeHead(404, { "Content-Type": "text/plain" });
@@ -357,6 +380,7 @@ async function startProxy() {
       console.error("Proxy lookup failed:", (error as Error).message);
       return reject("500 Internal Server Error");
     }
+    if (socket.destroyed) return;
     if (!target) return reject("404 Not Found");
     if (target.type !== "server") return reject("400 Bad Request");
 

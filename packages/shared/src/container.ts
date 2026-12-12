@@ -185,11 +185,13 @@ function httpProbe(host: string, port: number, path: string) {
 }
 
 // Test the same bridge address that the remote Caddy will use. No app ports are published.
-async function probeFromProxy(proxy: string, name: string, port: number, path?: string | null) {
+type ProbeNetwork = { name: string; image: string };
+async function probeFromProxy(proxy: string, name: string, port: number, path?: string | null, network?: ProbeNetwork) {
   const probe = path ? ["wget", "-S", "-T", "2", "-O", "/dev/null", `http://${name}:${port}${path}`]
     : ["nc", "-z", "-w", "1", name, String(port)];
   try {
-    await docker(["exec", proxy, ...probe], { timeout: 5000 });
+    const command = network ? ["run", "--rm", "--network", network.name, network.image] : ["exec", proxy];
+    await docker([...command, ...probe], { timeout: network ? 15000 : 5000 });
     return true;
   } catch {
     return `Remote proxy could not reach port ${port}${path || ""}`;
@@ -211,7 +213,7 @@ export async function waitForPort(host: string, port: number, timeoutMs = 15_000
  * restarts, so a crashing build never receives traffic.
  */
 export async function waitForReady(name: string, port: number,
-  options: { healthCheckPath?: string | null; timeoutMs?: number; signal?: AbortSignal } = {}) {
+  options: { healthCheckPath?: string | null; timeoutMs?: number; signal?: AbortSignal; probeNetwork?: ProbeNetwork } = {}) {
   const { healthCheckPath, timeoutMs = 60_000, signal } = options;
   const deadline = Date.now() + timeoutMs;
   let lastProblem = "";
@@ -227,7 +229,7 @@ export async function waitForReady(name: string, port: number,
     if (!state.running) throw new Error(`The app exited while starting (exit code ${state.exitCode}). See its output below.`);
     const host = appHost(name);
     const remote = remoteEngine.getStore();
-    const result = remote ? await probeFromProxy(remote.proxy, name, port, healthCheckPath) :
+    const result = remote ? await probeFromProxy(remote.proxy, name, port, healthCheckPath, options.probeNetwork) :
       healthCheckPath ? await httpProbe(host, port, healthCheckPath) : await tcpProbe(host, port, 1000);
     if (result === true) return;
     lastProblem = typeof result === "string" ? result : `nothing is listening on the container port yet`;
