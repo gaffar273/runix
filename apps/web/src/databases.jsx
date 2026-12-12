@@ -258,6 +258,8 @@ export function DatabaseDetail({ id, projects }) {
 
   if (!data) return error ? <p role="alert">{error}</p> : <p>Loading database…</p>;
   const linkedIds = new Set(data.links.map(link => link.project_id));
+  const linkable = projects.filter(project => ["owner", "admin"].includes(project.role) &&
+    !project.preview_number && !project.server_id && !linkedIds.has(project.id));
   return <>
     <div className="projectTitle resourceTitle">
       <div className="resourceIdentity">
@@ -303,13 +305,13 @@ export function DatabaseDetail({ id, projects }) {
           "Linked. Redeploy the project so the app gets the variable.");
       }}>
         <label>Project<select name="projectId" required>
-          {projects.filter(project => !project.server_id && !linkedIds.has(project.id)).map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
+          {linkable.map(project => <option key={project.id} value={project.id}>{project.name}{project.team_name && " · " + project.team_name}</option>)}
         </select></label>
         <label>Variable<input name="envVar" pattern="[A-Za-z_][A-Za-z0-9_]*" placeholder={data.defaultEnvVar} /></label>
-        <button disabled={busy || !projects.some(project => !project.server_id && !linkedIds.has(project.id))}>Link</button>
+        <button disabled={busy || !linkable.length}>Link</button>
       </form>
       <p className="empty">The app reads its connection URL from <code>{data.defaultEnvVar}</code> unless you choose another name.
-        Only your own projects can be linked.</p>
+        You can link local projects you manage. Anyone who can deploy code there can use the database credentials.</p>
     </section>
 
     <section className="card editor">

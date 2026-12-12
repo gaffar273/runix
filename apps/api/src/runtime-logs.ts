@@ -2,6 +2,7 @@ import { engineEnv } from "@runix/shared/engine";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import type { FastifyInstance } from "fastify";
+import { accessFor, permits } from "./auth.js";
 import { db, withServer } from "@runix/db";
 
 export function registerRuntimeLogs(app: FastifyInstance) {
@@ -40,7 +41,9 @@ export function registerRuntimeLogs(app: FastifyInstance) {
         });
       }
       response.on("drain", () => streams.forEach(input => input.resume()));
-      const heartbeat = setInterval(() => {
+      const heartbeat = setInterval(async () => {
+        const project = await accessFor(req.caller, req.params.id, true).catch(() => undefined);
+        if (!permits(project?.role, "developer")) return stop();
         if (!response.writableNeedDrain) response.write(": keep-alive\n\n");
       }, 15000);
       function stop() {

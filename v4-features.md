@@ -15,8 +15,8 @@ Status: ⬜ not started · 🟨 in progress · ✅ done
 | 5 | One-click databases and backups | ✅ |
 | 6 | Several servers from one dashboard (SSH) | ✅ |
 | 7 | Docker Compose apps and one-click apps | ✅ |
-| 8 | Preview deployments for pull requests | ⬜ |
-| 9 | Teams and roles | ⬜ |
+| 8 | Preview deployments for pull requests | ✅ |
+| 9 | Teams and roles | ✅ |
 
 ---
 
@@ -271,13 +271,32 @@ Deploy Python, Go, PHP, Ruby, Java, ... repositories with no Dockerfile.
       The source-image CI job includes this test on amd64 and ARM64 runners. Physical ARM64 hardware
       and public SSH hosts were not used for these local tests.
 
-## 8. Preview deployments for pull requests
+## 8. Preview deployments for pull requests ✅
 
-- [ ] Deploy each pull request to its own URL (`pr-12-<slug>.<base domain>`)
-- [ ] Comment the URL on the pull request; remove the deployment when the PR closes
+- [x] Enable previews in Configuration → Webhooks. Same-repository PRs targeting the tracked
+      branch deploy the exact head commit to `pr-12-<slug>.<base domain>`. New commits update
+      the same preview. Production variables, database links and command overrides stay separate.
+- [x] The GitHub App comments with the live URL. Closing, merging, retargeting away from the
+      branch, disabling previews or deleting the parent removes the preview and its volumes.
+      Existing GitHub Apps need the Pull request event and write permission for PRs.
+      Setup and limitations are in `infra/hosting.md` (migration 022).
+- [x] Tested locally on 2026-12-12 with signed webhooks, local Git, a static site, Postgres,
+      Redis, API, worker and proxy. Verified duplicate and delayed events, fork and branch
+      filtering, a failed update, isolation, close, reopen, collisions and cleanup.
+      `.github/e2e/previews.mjs` simulates GitHub tokens and comments. No live PR was used.
 
-## 9. Teams and roles
+## 9. Teams and roles ✅
 
 - [x] User accounts instead of one admin password and API keys (commit `1bcfa23`)
-- [ ] Roles: owner, admin, developer, viewer
-- [ ] Projects per team
+- [x] Team owners manage admins and team settings. Admins manage projects, developers and
+      viewers. Developers can deploy, roll back, cancel builds and read logs. Viewers see
+      deployment status and metrics. Membership applies to sessions and API keys (migration 023).
+- [x] Create personal or team projects and move existing projects with their PR previews.
+      Existing projects stay personal until shared. Team roles are separate from server privileges.
+      See the team permissions table in `infra/hosting.md`.
+- [x] Dashboard with workspace switcher, project search, grid and list layouts, deployment history,
+      team membership and project controls, dark and light themes and mobile navigation.
+- [x] Tested locally on 2026-12-12 using five accounts, including a server admin outside the team.
+      Checked membership changes, role limits, project moves and PR preview access in
+      `.github/e2e/teams.mjs` and `.github/e2e/previews.mjs`. Checked Chrome desktop and mobile
+      layouts, adding a member, changing roles, workspace switching and the viewer experience.
