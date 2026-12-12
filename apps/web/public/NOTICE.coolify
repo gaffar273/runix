@@ -25,6 +25,9 @@ Relevant templates under resources/views include
   livewire/project/shared/destination.blade.php
   livewire/project/shared/danger.blade.php
   livewire/project/shared/metrics.blade.php
+  livewire/project/shared/logs.blade.php
+  livewire/project/shared/get-logs.blade.php
+  livewire/server/proxy/logs.blade.php
   livewire/project/database/configuration.blade.php
   livewire/project/database/backup/index.blade.php
   livewire/server/index.blade.php

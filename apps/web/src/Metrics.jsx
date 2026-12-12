@@ -1,9 +1,9 @@
 // Adapted from Coolify's project/shared/metrics.blade.php. Runix returns
 // a snapshot, so the chart only plots observations made while this page is open.
 import React, { useEffect, useState } from "react";
-import { ArrowDownToLine, ArrowUpFromLine, Cpu, MemoryStick } from "lucide-react";
+import { ArrowDownToLine, ArrowUpFromLine, Cpu, MemoryStick, HardDrive, Activity } from "lucide-react";
 import { SettingsSection } from "./coolify/settings.jsx";
-import { api } from "./auth.jsx";
+import { api, useMe } from "./auth.jsx";
 
 function memoryMiB(value) {
   const match = /^(\d+(?:\.\d+)?)\s*(B|KiB|MiB|GiB|TiB)$/.exec(value);
@@ -31,7 +31,60 @@ function Trend({ samples, field, unit }) {
   </div>;
 }
 
-export function Metrics({ projectId }) {
+const gib = bytes => (bytes / 2 ** 30).toFixed(2);
+const percent = n => n == null ? "—" : n.toFixed(1) + "%";
+
+export function HostMetrics() {
+  const [samples, setSamples] = useState([]);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const abort = new AbortController();
+    let timer;
+    async function poll() {
+      try {
+        const host = await api("/admin/host-metrics", "GET", undefined, undefined, abort.signal);
+        if (abort.signal.aborted) return;
+        setSamples(previous => [...previous.filter(row => row.time > host.time - 300000),
+          { host, time: host.time, cpu: host.cpu.percent, ram: host.memory.used / 2 ** 30,
+            load: host.load?.[0], disk: host.disk ? host.disk.used / 2 ** 30 : null }]);
+        setError("");
+      } catch (err) {
+        if (!abort.signal.aborted) setError(err.message);
+      }
+      if (!abort.signal.aborted) timer = setTimeout(poll, 5000);
+    }
+    poll();
+    return () => { clearTimeout(timer); abort.abort(); };
+  }, []);
+  const host = samples.at(-1)?.host;
+  const { cpu, memory, disk, load, uptime } = host ?? {};
+  return <SettingsSection className="hostMetrics" title="Local server usage" actions={
+    <small className="empty">{host && Math.floor(uptime / 86400) + "d " + Math.floor(uptime / 3600 % 24) + "h uptime · "}Updates every 5 seconds</small>}>
+    {error && <p role="alert">{error}</p>}
+    {!host && !error && <p>Sampling server usage…</p>}
+    {host && <>
+      <dl className="details">
+        <div><dt><Cpu /> CPU · {cpu.perCore.length} logical cores</dt><dd>{percent(cpu.percent)}</dd>
+          <Trend samples={samples} field="cpu" unit="%" /></div>
+        <div><dt><MemoryStick /> RAM · {percent(100 * memory.used / memory.total)}</dt>
+          <dd>{gib(memory.used)} / {gib(memory.total)} GiB</dd><Trend samples={samples} field="ram" unit=" GiB" /></div>
+        {disk && <div><dt><HardDrive /> Disk · {percent(100 * disk.used / disk.total)}</dt>
+          <dd>{gib(disk.used)} / {gib(disk.total)} GiB</dd><Trend samples={samples} field="disk" unit=" GiB" /></div>}
+        {load && <div><dt><Activity /> Load · 1 / 5 / 15 min</dt><dd>{load.map(n => n.toFixed(2)).join(" / ")}</dd>
+          <Trend samples={samples} field="load" unit="" /></div>}
+      </dl>
+      <details><summary>CPU by core and swap usage</summary>
+        <div className="coreList">{cpu.perCore.map((value, i) => <label key={i}>CPU {i + 1}
+          <meter min="0" max="100" value={value ?? 0} />{percent(value)}</label>)}</div>
+        <small>{memory.swap ? "Swap usage " + gib(memory.swapUsed) + " / " + gib(memory.swap) + " GiB" : "No swap configured"}</small>
+      </details>
+      {host.compose && <small>These readings reflect the Docker environment visible to Runix.</small>}
+    </>}
+  </SettingsSection>;
+}
+
+export function Metrics({ projectId, project }) {
+  const admin = useMe()?.admin;
   const [metrics, setMetrics] = useState(null);
   const [samples, setSamples] = useState([]);
   const [error, setError] = useState("");
@@ -64,12 +117,15 @@ export function Metrics({ projectId }) {
   const { proxy, container } = metrics ?? {};
   const latency = value => value == null ? "—" : value.toLocaleString(undefined, { maximumFractionDigits: 1 }) + " ms";
   return <div className="metrics">
-    <SettingsSection title="Resource usage" actions={<small className="empty">Updates every 5 seconds</small>}>
+    {admin && !project.server_id && <HostMetrics />}
+    <SettingsSection title="Application container" actions={<small className="empty">Updates every 5 seconds</small>}>
       {error && <p role="alert">{error}</p>}
       {!metrics && !error && <p>Loading metrics…</p>}
-      {metrics && !container && <p className="empty">No container measurements available.</p>}
+      {metrics && !container && <p className="empty">{project.deployment_mode === "static" ?
+        "This static site shares the Runix proxy. Traffic is measured separately below." : "No container measurements available."}</p>}
       {container && <dl className="details">
         <div><dt><Cpu /> CPU</dt><dd>{container.cpuPercent == null ? "—" : container.cpuPercent + "%"}</dd>
+          {container.tasks != null && <small>{container.tasks} processes and threads</small>}
           <Trend samples={samples} field="cpu" unit="%" /></div>
         <div><dt><MemoryStick /> Memory usage / limit</dt><dd>{container.memoryUsage} / {container.memoryLimit}</dd>
           {memoryMiB(container.memoryUsage) !== null && <Trend samples={samples} field="ram" unit=" MiB" />}</div>

@@ -24,6 +24,20 @@ runix deploy --mode server --port 3000
 
 The worker honors an existing Dockerfile. Otherwise it chooses a package manager from the lockfile and a Node version from `.nvmrc`, `.node-version` or `engines.node`, defaulting to Node 24. See [build settings](builds.md) for command overrides.
 
+## Multiple Node workers
+
+For a stateless HTTP app, install PM2 as a production dependency with `npm install pm2`. Use [PM2's Docker runtime](https://pm2.keymetrics.io/docs/usage/docker-pm2-nodejs/) in the start script. This example uses [two worker processes](https://pm2.keymetrics.io/docs/usage/cluster-mode/) on one port.
+
+```json
+{
+  "scripts": {
+    "start": "pm2-runtime start server.js -i 2"
+  }
+}
+```
+
+Choose **Server** mode and set the project's CPU and memory limits for the combined workers. A two-worker app needs enough RAM for both Node processes and PM2. Keep sessions in shared storage. Runix manages the container and PM2 manages its workers. See [Logs and hardware usage](../logs.md) for container output and CPU readings.
+
 ## Image size
 
 For a single-package Next.js app using the standard scripts above, Runix requests standalone output and copies the traced server, static assets and public folder to a small Node runtime. An explicit Next configuration can override the default. If no standalone server was generated, Runix falls back to `next start`. A custom start command or Dockerfile lets you control runtime files yourself.

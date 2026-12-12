@@ -25,6 +25,36 @@ export async function checkV5({ api, env, key, dir, git, site, until, webhook, d
   assert.equal((await api(base + "/deployments")).length, 0);
   await push("shared/config");
   await until(async () => await site("git-app").catch(() => null) === "store");
+  const [release] = await api(base + "/deployments");
+  async function packet(source, field) {
+    const response = await fetch("http://127.0.0.1:" + env.API_PORT + base + "/logs/" + source, {
+      headers: { Authorization: "Bearer " + key }, signal: AbortSignal.timeout(10000),
+    });
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get("content-type"), /text\/event-stream/);
+    let text = "";
+    for await (const part of response.body.pipeThrough(new TextDecoderStream())) {
+      text += part;
+      const frames = text.split("\n\n");
+      text = frames.pop();
+      for (const frame of frames) {
+        if (!frame.startsWith("data: ")) continue;
+        const data = JSON.parse(frame.slice(6));
+        assert(!data.error, data.error);
+        if (data[field]) return data[field];
+      }
+    }
+    assert.fail("Missing " + source + " logs");
+  }
+  await until(async () => (await api("/deployments/" + release.id + "/logs")).build_logs.includes("Static assets published"));
+  assert.match(await packet("build?deployment=" + release.id, "chunk"), /Static assets published/);
+  const requests = await packet("access", "events");
+  assert(requests.some(event => event.method === "GET" && event.status === 200 && event.latency >= 0));
+  await api("/internal/tls?domain=git-app.localhost");
+  const routing = await packet("proxy", "events");
+  assert(routing.some(event => event.source === "route"));
+  assert(routing.some(event => event.source === "tls"));
+  console.log("PASS: live build, HTTP access, proxy routing and TLS log streams");
   await api(base, "DELETE", undefined, 204);
 
   const url = "http://127.0.0.1:" + env.API_PORT;

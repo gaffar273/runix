@@ -55,9 +55,15 @@ async function processMessage(redis: RedisClient, messageId: string, deploymentI
   let acknowledge = true;
   const controller = new AbortController();
 
+  let lineStart = true;
   const appendLog = (chunk: string) => {
     process.stdout.write(chunk);
     if (truncated) return;
+    // Docker and Git can split a single line across several writes.
+    const timestamp = "[" + new Date().toISOString() + "] ";
+    const prefix = lineStart && chunk && !chunk.startsWith("\n") ? timestamp : "";
+    if (chunk) lineStart = chunk.endsWith("\n");
+    chunk = prefix + chunk.replace(/\n(?=[^\n])/g, "\n" + timestamp);
     logBytes += Buffer.byteLength(chunk);
     if (logBytes > MAX_LOG_BYTES) {
       truncated = true;

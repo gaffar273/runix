@@ -21,6 +21,8 @@ For the changes in this checkout, add `-Build` on Windows or `--build` on Linux 
 
 ## Run and maintain a server
 
+[Logs and hardware usage](docs/logs.md)
+
 [Compose settings and updates](docs/compose.md) · [Concepts](docs/concepts.md) · [Architecture](docs/architecture.md) · [Troubleshooting](docs/troubleshooting.md) · [Custom domains](docs/domains.md) · [Accounts and teams](docs/accounts.md) · [Databases and backups](docs/databases.md)
 
 [Local development](docs/development.md) · [Linux and WSL host installs](docs/host-install.md) · [CI/CD](infra/cicd.md)

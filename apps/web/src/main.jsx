@@ -24,6 +24,7 @@ import { DatabaseDetail, DatabaseList, databaseSections, engineLabels } from "./
 import { Domains } from "./coolify/domains.jsx";
 import { SettingsSection, CopyButton, projectPages, currentProjectPage } from "./coolify/settings.jsx";
 import { PageHeader } from "./resources.jsx";
+import { ProjectLogs } from "./ProjectLogs.jsx";
 
 function ResourceLimitFields({ config, onChange, disabled, compose }) {
   return <fieldset className="limits" disabled={disabled}>
@@ -515,12 +516,14 @@ function Project({ project, page, detail, refreshProjects, previews }) {
   const [revision, setRevision] = useState(0);
   const [runtimeId, setRuntimeId] = useState(null);
   const configurable = !project.preview_number && manages(project.role);
-  const deploymentsPage = page === "deployments" || (!configurable && page !== "metrics");
+  const logsPage = page === "logs" && project.role !== "viewer";
+  const needsHistory = logsPage && (!detail || ["build", "runtime"].includes(detail));
+  const deploymentsPage = page === "deployments" || (!configurable && page !== "metrics" && !logsPage);
   const id = page === "deployments" && project.role !== "viewer" ? detail : "";
   const logStatus = logs?.id === id ? logs : null;
 
   useEffect(() => {
-    if (!deploymentsPage || id) return;
+    if ((!deploymentsPage && !needsHistory) || id) return;
     let current = true;
     let timer;
     async function poll() {
@@ -532,7 +535,7 @@ function Project({ project, page, detail, refreshProjects, previews }) {
     }
     poll();
     return () => { current = false; clearTimeout(timer); };
-  }, [project.id, deploymentsPage, id, revision]);
+  }, [project.id, deploymentsPage, needsHistory, id, revision]);
 
   useEffect(() => {
     if (!id) return;
@@ -591,7 +594,8 @@ function Project({ project, page, detail, refreshProjects, previews }) {
       <>Uploaded folder <span aria-hidden="true">·</span> <code>runix deploy</code></>}</p>
     </div>
     {error && <p role="alert">{error}</p>}
-    {page === "metrics" ? <Metrics key={project.id} projectId={project.id} /> : id ? <>
+    {logsPage ? <ProjectLogs project={project} history={history} tab={detail} /> :
+    page === "metrics" ? <Metrics key={project.id} projectId={project.id} project={project} /> : id ? <>
       <SettingsSection title={"Deployment " + id.slice(0, 8)} actions={<a href={projectLink + "/deployments"}><ArrowLeft /> All deployments</a>}>
       <div className="tabs" aria-label="Deployment logs">
         <button className={runtimeId !== id ? "current" : ""} onClick={() => setRuntimeId(null)}>Build logs</button>

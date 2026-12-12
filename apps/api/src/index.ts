@@ -4,6 +4,7 @@ import { registerTeams, teamAccess } from "./teams.js";
 import { registerServers } from "./servers.js";
 import { registerMetrics } from "./metrics.js";
 import { registerRuntimeLogs } from "./runtime-logs.js";
+import { registerProjectLogs } from "./project-logs.js";
 import { canAccessProject, checkUserLimits, registerAuth, USER_LIMITS } from "./auth.js";
 import fastify, { type FastifyError } from "fastify";
 import path from "node:path";
@@ -18,7 +19,7 @@ import { startPreviewJobs } from "./previews.js";
 import { registerGithub } from "./github.js";
 import { registerUploads, UPLOADS_ROOT } from "./uploads.js";
 import { activateDeployment, db, DeploymentError, GithubError, githubRepo, loadInstanceId, migrate, syncProxy, withServer } from "@runix/db";
-import { createRedisClient, enqueueDeployment } from "@runix/queue";
+import { createRedisClient, enqueueDeployment, logKey } from "@runix/queue";
 import { sourcePath } from "@runix/shared/source";
 import { registerNetwork, prepareNetwork } from "./network.js";
 import { registerHosting } from "./hosting.js";
@@ -48,6 +49,7 @@ registerAuth(app);
 registerTeams(app);
 registerGithub(app, redis);
 registerRuntimeLogs(app);
+registerProjectLogs(app, redis);
 registerMetrics(app, redis);
 registerUploads(app, redis, (req, projectId) => canAccessProject(req.caller, projectId, "developer"));
 registerDomains(app, redis);
@@ -407,7 +409,8 @@ async function deleteProject(id: string, retiringPreview = false) {
       client.release();
     }
 
-    await redis.del([`runix:route:${removed.slug}`, `runix:switch:${removed.slug}`, `runix:last_active:${removed.slug}`,
+    await redis.del([logKey(id, "access"), logKey(id, "proxy"),
+      `runix:route:${removed.slug}`, `runix:switch:${removed.slug}`, `runix:last_active:${removed.slug}`,
       `runix:metrics:req:${removed.slug}`, `runix:metrics:err:${removed.slug}`, `runix:metrics:latency:${removed.slug}`, ...removed.domainKeys]).catch(() => {});
     for (const { container_name, image_tag } of removed.artifacts) {
       if (container_name) await removeContainer(container_name).catch(() => {});

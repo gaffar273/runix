@@ -2,8 +2,14 @@ import { docker } from "@runix/shared/engine";
 import type { FastifyInstance } from "fastify";
 import { db, withServer } from "@runix/db";
 import type { createRedisClient } from "@runix/queue";
+import { requireAdmin } from "./auth.js";
+import { hostMetrics } from "./host-metrics.js";
 
 export function registerMetrics(app: FastifyInstance, redis: ReturnType<typeof createRedisClient>) {
+  app.get("/admin/host-metrics", async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    return reply.header("Cache-Control", "no-store").send(await hostMetrics());
+  });
   app.get<{ Params: { id: string } }>("/projects/:id/metrics", {
     schema: { params: { type: "object", properties: { id: { type: "string", format: "uuid" } } } }
   }, async (req, reply) => {
@@ -31,7 +37,8 @@ export function registerMetrics(app: FastifyInstance, redis: ReturnType<typeof c
         const stats = JSON.parse(stdout);
         const [memoryUsage, memoryLimit] = stats.MemUsage.split(" / ");
         const [networkInput, networkOutput] = stats.NetIO.split(" / ");
-        container = { cpuPercent: parseFloat(stats.CPUPerc), memoryUsage, memoryLimit, networkInput, networkOutput };
+        container = { cpuPercent: parseFloat(stats.CPUPerc), memoryUsage, memoryLimit, networkInput, networkOutput,
+          tasks: Number.parseInt(stats.PIDs, 10) || null };
       } catch {
         req.log.warn({ slug }, "Container stats unavailable");
       }
