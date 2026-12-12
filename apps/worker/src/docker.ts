@@ -48,12 +48,16 @@ export function runCommandStream(
   cmd: string,
   args: string[],
   onLog?: (chunk: string) => void,
-  options: { signal?: AbortSignal; env?: NodeJS.ProcessEnv } = {}
+  options: { signal?: AbortSignal; env?: NodeJS.ProcessEnv; input?: string; cwd?: string } = {}
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     const { signal, env } = options;
     if (signal?.aborted) return reject(signal.reason);
-    const child = spawn(cmd, args, { env: cmd === "docker" ? engineEnv(env) : env, windowsHide: true });
+    const child = spawn(cmd, args, { cwd: options.cwd, env: cmd === "docker" ? engineEnv(env) : env, windowsHide: true });
+    if (options.input !== undefined) {
+      child.stdin.on("error", () => {}); // Early CLI failure is reported by close.
+      child.stdin.end(options.input);
+    }
     const forward = (data: Buffer) => onLog?.(data.toString());
     child.stdout.on("data", forward);
     child.stderr.on("data", forward);

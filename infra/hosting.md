@@ -205,7 +205,70 @@ The first `runix deploy` creates the project (named after the folder; static for
 - **Static IP.** Reserve one (AWS Elastic IP, GCP static external IP) before creating DNS records, or the address changes when the VM restarts.
 - **Backups.** Everything Runix knows is in Postgres. Back it up on a schedule, for example `docker exec runix-postgres pg_dump -U runix runix | gzip > runix-$(date +%F).sql.gz`, and copy the file off the VM. Images are rebuilt from Git; static sites live in `data/static`. Databases created in the dashboard have their own scheduled backups; with a local folder as destination, copy `data/backups` off the VM too.
 
+## Docker Compose projects and one-click apps
+
+To install **WordPress**, **n8n**, **Plausible Analytics** or **Uptime Kuma**, open **New project → One-click apps**,
+choose the app, review the slug and server, and click **Deploy**. Open the app as soon as it goes live and
+claim the first administrator account. Until setup is complete, anyone who can reach the URL may be able to
+claim it. Use a trusted network for initial setup. Uptime Kuma asks you to choose a database on first use.
+
+Runix creates stable credentials per project and persistent Docker volumes. WordPress includes MariaDB.
+Plausible includes PostgreSQL and ClickHouse and requests 3072 MB and two CPU cores, above the default
+non-admin account limits. n8n and Plausible use the project's default URL for links.
+
+### Deploy your own stack
+
+Choose **Docker Compose** as the deployment mode for a Git project. Put `compose.yaml`, `compose.yml`,
+`docker-compose.yaml` or `docker-compose.yml` at the repository root. Runix uses the first match in that order.
+For a local folder, use `runix deploy --mode compose` on the first upload. A project with a Dockerfile
+for its web server and a private Redis service can use this file.
+
+```yaml
+services:
+  web:
+    build: .
+    ports: ["8080:3000"]
+    environment:
+      REDIS_URL: redis://cache:6379
+    depends_on: [cache]
+  cache:
+    image: redis:7-alpine
+    volumes: [cache-data:/data]
+volumes:
+  cache-data:
+```
+
+The proxy serves one service at the project URL. Runix looks for a single service named `web`, `app`,
+`frontend`, `proxy` or `nginx`, then a single service with TCP ports, then a single-service stack.
+It uses the first TCP target in `ports` or `expose`. In the example, the web server should listen on
+`0.0.0.0:3000`. Runix ignores the requested host port 8080 and chooses a loopback port. To override
+detection, set **Public service** and **Container port** in **Configuration → General**, or use
+`runix deploy --mode compose --service web --port 3000`. Other services are reachable by name within
+the stack. Select a service in **Runtime Logs** to see its output. Metrics cover the public container.
+
+Runix supports up to 16 long-running services and splits the project's CPU, memory and process limits
+evenly. Use images or local Dockerfile builds (`build` with a directory or `context` and `dockerfile`),
+`command`, `entrypoint`, `environment`, `depends_on`, `healthcheck`, `working_dir`, `user`, `init`, `read_only`
+and short named-volume mounts. Runix sets the restart policy to `unless-stopped`. Host bind mounts,
+external volumes, custom networks, privileged options, includes and `env_file` are unsupported.
+Set variables in the dashboard. The public service receives project variables and linked database URLs.
+Service `environment` entries take precedence. Use `${NAME}` or `${NAME:-default}` in environment values
+and commands to pass project variables to other services. Runix does not load a repository's `.env`.
+
+Runix builds and pulls images before starting the replacement. When the new stack uses named volumes,
+Runix stops the previous stack first to avoid concurrent writes. The local proxy holds new requests
+for up to 120 seconds while the new services start. On SSH servers, Caddy retries connections to a
+stable Docker alias for stateful releases using the same public port. The replacement gets that
+alias after passing its readiness check. This can add latency. Clients with shorter timeouts may
+disconnect, and existing connections, including WebSockets, can close during the switch.
+
+A failed startup restarts the previous containers, but cannot undo data changes or database migrations. To go back to
+older code, redeploy that source. The single-image rollback action is unavailable for Compose.
+Back up your data separately. **Deleting the project permanently removes its named volumes.**
+
 ## How deployments behave
+
+The following defaults apply to single-app projects. Compose projects follow the lifecycle described above.
 
 - **Zero downtime.** A new version starts next to the running one and only receives traffic once it is ready: its container port accepts connections or, when a *health check path* is set (Configuration → General), that path answers 2xx/3xx. If it crashes or never becomes ready, the deployment fails, its last output is added to the build log, and the old version keeps serving. The old container then gets 10 seconds to finish in-flight requests.
 - **Builds.** A repository with a `Dockerfile` is built with it. Otherwise, with a `package.json`, Runix generates one for Node.js and Bun apps: it picks the Node version from `.nvmrc`, `.node-version` or `engines.node`, installs with the lockfile's package manager (`npm ci`, pnpm, Yarn, Bun) using a persistent download cache, runs the `build` script, and runs the app as an unprivileged user with `NODE_ENV=production`. A folder of plain HTML with none of these is served as a static site. Apps receive `PORT` set to the container port. Variables with public framework prefixes (`NEXT_PUBLIC_`, `VITE_`, `REACT_APP_`, ...) are also available at build time; all other variables only at runtime, so secrets are not stored in image layers.

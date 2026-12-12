@@ -9,12 +9,18 @@ export function registerRuntimeLogs(app: FastifyInstance) {
     schema: { params: { type: "object", properties: { id: { type: "string", format: "uuid" } } } }
   }, async (req, reply) => {
     const { rows: [deployment] } = await db.query(
-      `SELECT p.server_id, d.container_name, p.deployment_mode, p.active_deployment_id = d.id AS active
+      `SELECT p.server_id, d.id, d.container_name, p.deployment_mode, p.active_deployment_id = d.id AS active,
+              CASE WHEN p.deployment_mode='compose' THEN d.runtime_config->'services' END AS services
        FROM deployments d JOIN projects p ON p.id = d.project_id WHERE d.id = $1`, [req.params.id]);
     if (!deployment) return reply.code(404).send({ error: "Deployment not found" });
     if (!deployment.active || !deployment.container_name || deployment.deployment_mode === "static") {
       return reply.code(400).send({ error: "This deployment has no active container" });
     }
+    const { service } = req.query as { service?: string };
+    if (service && !deployment.services?.includes(service)) {
+      return reply.code(404).send({ error: "Unknown service for this deployment" });
+    }
+    const container = service ? `runix-compose-${deployment.id}-${service}` : deployment.container_name;
     return withServer(deployment.server_id, async () => {
       if (reply.raw.destroyed) return;
       reply.hijack();
@@ -22,7 +28,7 @@ export function registerRuntimeLogs(app: FastifyInstance) {
       response.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache, no-transform",
         "X-Accel-Buffering": "no" });
       response.flushHeaders();
-      const child = spawn("docker", ["logs", "-f", "--tail", "100", deployment.container_name], {
+      const child = spawn("docker", ["logs", "-f", "--tail", "100", container], {
         stdio: ["ignore", "pipe", "pipe"], windowsHide: true, env: engineEnv()
       });
       const streams = [child.stdout, child.stderr];

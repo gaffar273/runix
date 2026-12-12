@@ -194,6 +194,7 @@ small, .empty { color: var(--color-fg-dim); }
 .projectCatalog .empty { margin-top: 10px; }
 .resourceIdentity, .resourceActions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .resourceActions { justify-content: flex-end; }
+.templateChoices { justify-content: flex-start; }
 .resourceTitle { flex-wrap: wrap; }
 .resourceSource { margin-top: 8px; color: var(--color-fg-dim); overflow-wrap: anywhere; }
 .actionLink { padding: 6px 11px; border: 1px solid; border-radius: 7px; font-weight: 550; text-decoration: none; }
@@ -211,6 +212,8 @@ small, .empty { color: var(--color-fg-dim); }
 .tabs .current { border-bottom: 2px solid var(--color-brand-light); color: var(--color-fg); }
 .console { background: var(--color-log); }
 .consoleHeader h2 code { margin-left: 8px; color: var(--color-fg-dim); font-size: 12px; }
+.consoleHeader { flex-wrap: wrap; }
+.consoleHeader select { width: auto; max-width: 100%; }
 .logToolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 14px; padding: 10px 0; border-block: 1px solid var(--color-hairline); }
 .logToolbar input[type=search] { flex: 1 1 200px; width: auto; }
 .logFollow { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }

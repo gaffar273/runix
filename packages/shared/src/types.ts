@@ -1,4 +1,4 @@
-export type deploymentMode = "serverless" | "server" | "static"
+export type deploymentMode = "serverless" | "server" | "static" | "compose"
 export type deploymentStatus ="QUEUE"| "BUILDING"| "RUNNING" | "FAILED"
 
 export interface Project {

@@ -12,17 +12,30 @@ import { TunnelSettings } from "./tunnel.jsx";
 import { FunnelSettings } from "./funnel.jsx";
 import { DatabaseDetail, DatabaseList, engineLabels } from "./databases.jsx";
 
-function ResourceLimitFields({ config, onChange, disabled }) {
+function ResourceLimitFields({ config, onChange, disabled, compose }) {
   return <fieldset disabled={disabled}>
-    <legend>Container resource limits</legend>
+    <legend>{compose ? "Project limits shared across services" : "Container resource limits"}</legend>
     {[
-      ["memoryLimitMb", "Memory (MB)", 64, 4096, 1, 256],
+      ["memoryLimitMb", "Memory (MB)", 64, 4096, 1, compose ? 512 : 256],
       ["cpuLimit", "CPU cores", 0.1, 4, 0.01, 0.5],
       ["pidsLimit", "Process limit", 32, 1024, 1, 128],
     ].map(([name, label, min, max, step, initial]) => <label key={name}>{label}
       <input name={name} type="number" min={min} max={max} step={step} required
         {...(config ? { value: config[name], onChange: event => onChange(name, event.target.value) } : { defaultValue: initial })} />
     </label>)}
+  </fieldset>;
+}
+
+function ComposeFields({ config, onChange }) {
+  const bind = key => config ? { value: config[key], onChange: event => onChange(key, event.target.value) } : {};
+  return <fieldset>
+    <legend>Docker Compose</legend>
+    <div className="pair">
+      <label>Public service<input name="composeService" placeholder="Auto-detect" maxLength="63" {...bind("service")} /></label>
+      <label>Container port<input name="containerPort" type="number" min="1" max="65535" placeholder="Auto-detect" {...bind("port")} /></label>
+    </div>
+    <small className="empty">Runix routes traffic to one service. Leave these blank to detect it from ports or expose.
+      Other services stay private. Use named volumes for persistent data.</small>
   </fieldset>;
 }
 
@@ -40,6 +53,7 @@ function CliDeploy() {
     <p className="empty">Needs Node.js 20 or newer. The first <code>runix deploy</code> creates the project and remembers it in
       a <code>.runix</code> folder; run it again to ship changes. In a Git repository it follows <code>.gitignore</code>.</p>
     <pre className="commands">{commands}</pre>
+    <small className="empty">For a Compose project, use <code>runix deploy --mode compose</code> on the first deploy.</small>
     <button type="button" className="quiet" onClick={() => copyTextToClipboard(commands)}>Copy commands</button>
   </details>;
 }
@@ -49,6 +63,16 @@ function CreateProject({ onCreate, onCancel }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [mode, setMode] = useState("server");
+  const [templates, setTemplates] = useState([]);
+  const [template, setTemplate] = useState(null);
+  useEffect(() => { api("/compose-templates").then(setTemplates, err => setError(err.message)); }, []);
+  function choose(app) {
+    setTemplate(app);
+    setError("");
+    setSlugEdited(false);
+    setFields({ name: app?.name ?? "", slug: app?.id ?? "", repoUrl: "", branch: "main" });
+    setMode(app ? "compose" : "server");
+  }
   const [fields, setFields] = useState({ name: "", slug: "", repoUrl: "", branch: "main" });
   const [slugEdited, setSlugEdited] = useState(false);
   const change = name => event => {
@@ -68,29 +92,43 @@ function CreateProject({ onCreate, onCancel }) {
     try {
       const data = Object.fromEntries(new FormData(event.currentTarget));
       if (!data.serverId) delete data.serverId;
+      if (!data.containerPort) delete data.containerPort;
+      if (template) Object.assign(data, { deploymentMode: "compose", composeTemplate: template.id });
       await onCreate(await api("/projects", "POST", data));
     } catch (err) { setError(err.message); }
     finally { setBusy(false); }
   }
   return <><h1>New project</h1>
+    {templates.length > 0 && <section className="card editor">
+      <h2>One-click apps</h2>
+      <div className="resourceActions templateChoices">
+        {templates.map(app => <button key={app.id} className={template?.id === app.id ? "" : "quiet"}
+          aria-pressed={template?.id === app.id} disabled={busy} onClick={() => choose(app)}>{app.name}</button>)}
+      </div>
+      {template && <><small className="empty">{template.memory} MB memory · {template.cpu} CPU · persistent storage.
+        Open the app after deployment to set up the first admin account.</small>
+        <button className="quiet" onClick={() => choose(null)} disabled={busy}>Use Git or a folder instead</button></>}
+    </section>}
+    {!template && <>
     <section className="card editor">
       <h2>Import Git repository</h2>
       <RepoPicker onPick={pick} />
     </section>
     <CliDeploy />
-    <p className="divider-or">or enter the details yourself</p>
+    <p className="divider-or">or enter the details yourself</p></>}
     <form className="card editor" onSubmit={submit}>
     <h2>Project details</h2>
     <label>Project name<input name="name" required autoFocus placeholder="Storefront" value={fields.name} onChange={change("name")} /></label>
     <label>Subdomain slug<input name="slug" required maxLength="63" pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?" placeholder="storefront" value={fields.slug} onChange={change("slug")} /></label>
-    <label>Git repository<input name="repoUrl" required placeholder="https://github.com/owner/repo" value={fields.repoUrl} onChange={change("repoUrl")} /></label>
+    {!template && <><label>Git repository<input name="repoUrl" required placeholder="https://github.com/owner/repo" value={fields.repoUrl} onChange={change("repoUrl")} /></label>
     <div className="pair"><label>Branch<input name="branch" required value={fields.branch} onChange={change("branch")} /></label>
-    <label>Deployment mode<select name="deploymentMode" value={mode} onChange={event => setMode(event.target.value)}><option value="server">Server</option><option value="serverless">Serverless</option><option value="static">Static site</option></select></label></div>
+    <label>Deployment mode<select name="deploymentMode" value={mode} onChange={event => setMode(event.target.value)}><option value="server">Server</option><option value="serverless">Serverless</option><option value="static">Static site</option><option value="compose">Docker Compose</option></select></label></div>
+    {mode === "compose" && <ComposeFields />}</>}
     <ServerPicker mode={mode} />
-    {mode !== "static" && <ResourceLimitFields disabled={busy} />}
+    {!template && mode !== "static" && <ResourceLimitFields key={mode} compose={mode === "compose"} disabled={busy} />}
     {mode === "serverless" && <label>Idle timeout (seconds)<input name="idleTimeoutSec" type="number" min="1" max="2147483647" defaultValue="300" required /></label>}
     {error && <p role="alert">{error}</p>}
-    <div className="actions"><button disabled={busy}>Create project</button><button className="quiet" type="button" onClick={onCancel}>Cancel</button></div>
+    <div className="actions"><button disabled={busy}>{template ? "Deploy " + template.name : "Create project"}</button><button className="quiet" type="button" onClick={onCancel}>Cancel</button></div>
   </form></>;
 }
 
@@ -137,6 +175,7 @@ function LinkedDatabases({ project }) {
 
 // Adapted from Coolify's shared environment-variable view and general settings.
 function Config({ project, variables }) {
+  const compose = project.deployment_mode === "compose";
   const [config, setConfig] = useState(null);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -146,7 +185,7 @@ function Config({ project, variables }) {
     api("/projects/" + project.id + "/config").then(data => {
       if (!current) return;
       setConfig({
-        port: data.container_port,
+        port: data.compose_auto_port ? "" : data.container_port, service: data.compose_service ?? "",
         healthCheckPath: data.health_check_path ?? "",
         memoryLimitMb: data.memory_limit_mb, cpuLimit: data.cpu_limit, pidsLimit: data.pids_limit,
         timeout: data.idle_timeout_sec,
@@ -159,7 +198,8 @@ function Config({ project, variables }) {
   }, [project.id]);
 
   async function deleteProject() {
-    if (prompt(`Type "${project.slug}" to delete this project and everything it runs.`) !== project.slug) return;
+    if (prompt(`Type "${project.slug}" to delete this project and everything it runs.` +
+      (compose ? " All data in its named volumes will be deleted." : "")) !== project.slug) return;
     setBusy(true);
     setError("");
     try {
@@ -182,10 +222,12 @@ function Config({ project, variables }) {
       if (variables && Object.keys(envVars).length !== config.vars.length) throw new Error("Use a different name for each variable.");
       const commands = { installCommand: config.install.trim(), buildCommand: config.build.trim() };
       const changes = variables ? { envVars } : project.deployment_mode === "static" ? commands : {
-        containerPort: Number(config.port), memoryLimitMb: Number(config.memoryLimitMb),
+        ...(!project.compose_template && { containerPort: config.port === "" ? null : Number(config.port) }),
+        memoryLimitMb: Number(config.memoryLimitMb),
         healthCheckPath: config.healthCheckPath.trim(),
         cpuLimit: Number(config.cpuLimit), pidsLimit: Number(config.pidsLimit),
-        ...commands, startCommand: config.start.trim(),
+        ...(compose ? (!project.compose_template && { composeService: config.service.trim() }) :
+          { ...commands, startCommand: config.start.trim() }),
       };
       if (!variables && project.deployment_mode === "serverless") changes.idleTimeoutSec = Number(config.timeout);
       await api("/projects/" + project.id + "/config", "PATCH", changes);
@@ -215,14 +257,17 @@ function Config({ project, variables }) {
       <dl className="details">
         <div><dt>Name</dt><dd>{project.name}</dd></div>
         <div><dt>Deployment server</dt><dd>{project.server_name || "Local server"}</dd></div>
-        <div><dt>Deployment mode</dt><dd>{project.deployment_mode === "static" ? "Static site" : project.deployment_mode === "serverless" ? "Serverless" : "Server"}</dd></div>
+        <div><dt>Deployment mode</dt><dd>{compose ? "Docker Compose" : project.deployment_mode === "static" ? "Static site" : project.deployment_mode === "serverless" ? "Serverless" : "Server"}</dd></div>
+        {config && project.compose_template && <div><dt>Public service</dt><dd>{config.service} · port {config.port}</dd></div>}
       </dl>
       {config && project.deployment_mode === "serverless" && <label>Idle timeout (seconds)<input type="number" min="1" max="2147483647" required value={config.timeout} onChange={event => setConfig({ ...config, timeout: event.target.value })} /></label>}
-      {config && <BuildCommandFields config={config} mode={project.deployment_mode} disabled={busy}
+      {config && compose && !project.compose_template && <ComposeFields config={config}
         onChange={(name, value) => setConfig({ ...config, [name]: value })} />}
-      {config && project.deployment_mode !== "static" && <ResourceLimitFields config={config} disabled={busy}
+      {config && !compose && <BuildCommandFields config={config} mode={project.deployment_mode} disabled={busy}
         onChange={(name, value) => setConfig({ ...config, [name]: value })} />}
-      {config && project.deployment_mode !== "static" && <label>Container port<input className="port" type="number" min="1" max="65535" required value={config.port} onChange={event => setConfig({ ...config, port: event.target.value })} /></label>}
+      {config && project.deployment_mode !== "static" && <ResourceLimitFields compose={compose} config={config} disabled={busy}
+        onChange={(name, value) => setConfig({ ...config, [name]: value })} />}
+      {config && !compose && project.deployment_mode !== "static" && <label>Container port<input className="port" type="number" min="1" max="65535" required value={config.port} onChange={event => setConfig({ ...config, port: event.target.value })} /></label>}
       {config && project.deployment_mode !== "static" && <label>Health check path
         <input placeholder="/health (optional)" pattern="/\S*" value={config.healthCheckPath} onChange={event => setConfig({ ...config, healthCheckPath: event.target.value })} />
         <small className="empty">A new version only receives traffic once this path answers 2xx/3xx. Leave empty to wait until the port accepts connections.</small>
@@ -233,7 +278,8 @@ function Config({ project, variables }) {
     {message && <span role="status">{message}</span>}
     {!variables && <div className="dangerZone">
       <h3>Delete project</h3>
-      <p className="empty">Stops the app, deletes its images, static files and deployment history. This cannot be undone.</p>
+      <p className="empty">{compose ? "Deletes all services, named volumes, stored data and deployment history." :
+        "Stops the app, deletes its images, static files and deployment history."} This cannot be undone.</p>
       <button type="button" className="danger" disabled={busy} onClick={deleteProject}>Delete {project.name}</button>
     </div>}
   </form>;
@@ -402,6 +448,9 @@ function ProjectConfiguration({ project, section }) {
   let content;
   if (section === "domains") {
     content = <Domains project={project} />;
+  } else if (section === "source" && project.compose_template) {
+    content = <section className="card editor"><h2>One-click app</h2>
+      <p>Deploy recreates the <code>{project.compose_template}</code> stack and reuses its named volumes.</p></section>;
   } else if (section === "source") {
     content = <section className="card editor">
       <h2>Git source</h2>
@@ -424,7 +473,7 @@ function ProjectConfiguration({ project, section }) {
   }
   return <div className="configurationLayout">
     <nav className="configurationNav" aria-label="Project configuration">
-      {configurationSections.map(([slug, label]) =>
+      {configurationSections.filter(([slug]) => !project.compose_template || slug !== "webhooks").map(([slug, label]) =>
         <a className={"nav " + (slug === section ? "active" : "")}
           aria-current={slug === section ? "page" : undefined}
           href={settingsLink + (slug ? "/" + slug : "")} key={slug}>{label}</a>)}
@@ -545,7 +594,7 @@ function Project({ project, page, detail, refreshProjects }) {
         <button onClick={deploy} disabled={busy}>{busy ? "Queuing…" : "Deploy"}</button>
       </div>
     </div>
-    <p className="resourceSource">{project.repo_url ? <>{project.repo_url.replace(/^https:\/\/github\.com\//, "")} <span aria-hidden="true">·</span> <code>{project.branch}</code></> :
+    <p className="resourceSource">{project.compose_template ? "One-click app · " + project.compose_template : project.repo_url ? <>{project.repo_url.replace(/^https:\/\/github\.com\//, "")} <span aria-hidden="true">·</span> <code>{project.branch}</code></> :
       <>Uploaded folder <span aria-hidden="true">·</span> <code>runix deploy</code></>}</p>
     <div className="tabs">
       <a className={!deploymentsPage && page !== "metrics" ? "current" : ""} href={projectLink + "/settings"}>Configuration</a>
@@ -560,7 +609,7 @@ function Project({ project, page, detail, refreshProjects }) {
         {project.deployment_mode !== "static" && <button className={runtimeId === id ? "current" : ""}
           onClick={() => setRuntimeId(id)}>Runtime Logs</button>}
       </div>
-      {runtimeId === id ? <RuntimeLogs key={id} deploymentId={id} available={logStatus?.has_container} /> :
+      {runtimeId === id ? <RuntimeLogs key={id} deploymentId={id} available={logStatus?.has_container} stack={logStatus?.stack} /> :
         <BuildLogs key={id} deploymentId={id} logs={logStatus} />}
     </> : deploymentsPage ? <ProjectDeployments project={project} history={history} rollback={rollback} busy={busy} /> :
       <ProjectConfiguration project={project} section={detail || ""} />}
@@ -571,7 +620,8 @@ function deploymentLink(deployment) {
   return "#project/" + deployment.project_id + "/deployments/" + deployment.id;
 }
 
-function RuntimeLogs({ deploymentId, available }) {
+function RuntimeLogs({ deploymentId, available, stack }) {
+  const [service, setService] = useState("");
   const [lines, setLines] = useState([]);
   const [status, setStatus] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -580,7 +630,7 @@ function RuntimeLogs({ deploymentId, available }) {
     if (!available) return;
     setLines([]);
     setStatus("Connecting…");
-    const source = new EventSource(runtimeLogsUrl(deploymentId));
+    const source = new EventSource(runtimeLogsUrl(deploymentId, service));
     source.onopen = () => setStatus("Connected");
     source.onmessage = event => setLines(previous => [...previous.slice(-1999), event.data]);
     function finish(message) {
@@ -590,12 +640,15 @@ function RuntimeLogs({ deploymentId, available }) {
     source.addEventListener("end", event => finish(event.data));
     source.onerror = () => finish("Connection closed");
     return () => source.close();
-  }, [deploymentId, available, attempt]);
+  }, [deploymentId, available, attempt, service]);
   useEffect(() => {
     if (output.current) output.current.scrollTop = output.current.scrollHeight;
   }, [lines]);
   return <section className="console">
     <div className="consoleHeader"><h2>Runtime Logs</h2>
+      {available && stack && <select aria-label="Service" value={service || stack.public} onChange={event => setService(event.target.value)}>
+        {stack.services.map(name => <option key={name} value={name}>{name}{name === stack.public ? " (public)" : ""}</option>)}
+      </select>}
       {available && <span role="status">{status}</span>}
       {available && status !== "Connected" && status !== "Connecting…" &&
         <button className="quiet" onClick={() => setAttempt(value => value + 1)}>Reconnect</button>}
@@ -763,7 +816,7 @@ function Workspace({ projects, deploymentsOnly }) {
                 <span className="avatar" aria-hidden="true">{project.name.slice(0, 1).toUpperCase()}</span>
                 <div><strong>{project.name}</strong><small>{hostname}</small></div>
               </a>
-              <small className="tileRepo" title={project.repo_url}>{project.repo_url.replace(/^https:\/\/github\.com\//, "") || "Uploaded folder"}</small>
+              <small className="tileRepo" title={project.repo_url}>{project.compose_template || project.repo_url.replace(/^https:\/\/github\.com\//, "") || "Uploaded folder"}</small>
               <div className="tileFoot">
                 <DeploymentStatus status={project.active_status ?? "inactive"} />
                 <a className="tileSettings" href={projectLink + "/settings"} aria-label={"Settings for " + project.name} title="Project settings">⚙</a>
@@ -926,7 +979,16 @@ function Dashboard() {
     </header>
     <main><GithubReturn />{error && <p role="alert">{error} <button onClick={load}>Retry</button></p>}
       {servers ? <Servers /> : databases ? <DatabaseList projects={projects ?? []} /> : databaseId ? <DatabaseDetail key={databaseId} id={databaseId} projects={projects ?? []} /> :
-        settings ? <><Account /><AdminSettings /><GithubSettings /><TunnelSettings /><FunnelSettings /><KeySettings /></> : creating ? <CreateProject onCancel={() => { location.hash = "overview"; }} onCreate={async p => { await load(); location.hash = "project/" + p.id; }} /> :
+        settings ? <><Account /><AdminSettings /><GithubSettings /><TunnelSettings /><FunnelSettings /><KeySettings /></> : creating ? <CreateProject onCancel={() => { location.hash = "overview"; }} onCreate={async p => {
+          await load();
+          if (!p.compose_template) { location.hash = "project/" + p.id; return; }
+          try {
+            location.hash = deploymentLink(await api("/deployments", "POST", { projectId: p.id }));
+          } catch (err) {
+            location.hash = "project/" + p.id;
+            setError("Project created. Click Deploy to retry. " + err.message);
+          }
+        }} /> :
         project ? <Project key={project.id} project={project} page={page} detail={detail} refreshProjects={load} /> : projects ? <Workspace projects={projects} deploymentsOnly={deploymentsOnly} /> : !error && <p>Loading projects…</p>}
     </main></div></div>;
 }

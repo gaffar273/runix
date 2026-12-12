@@ -12,7 +12,7 @@ import { gzipSync } from "node:zlib";
 
 type Config = { apiUrl: string; apiKey: string };
 type Project = { id: string; name: string; slug: string; deployment_mode: string; active_status: string | null;
-  active_deployment_id: string | null; url: string; repo_url: string };
+  active_deployment_id: string | null; url: string; repo_url: string; compose_template?: string };
 type Build = { status: string; build_logs: string; error_message?: string };
 type Metrics = { container: { cpuPercent: number; memoryUsage: string; memoryLimit: string } | null;
   proxy: { requests: number; errors: number; avgLatencyMs: number | null } };
@@ -28,7 +28,7 @@ const directory = path.join(homedir(), ".runix");
 const configFile = path.join(directory, "config.json");
 const usage = `Usage:
   runix login [--url <runix_url>] [--email <email>]   (or --key <api_key> for scripts)
-  runix deploy [folder] [--name <name>] [--slug <slug>] [--mode server|static|serverless] [--port <port>]
+  runix deploy [folder] [--name <name>] [--slug <slug>] [--mode server|static|serverless|compose] [--port <port>] [--service <name>]
       Uploads the folder (default: the current one) and deploys it. The first deploy creates
       the project and links the folder to it in .runix/project.json.
   runix link <slug> [folder]       Link a folder to an existing project
@@ -288,7 +288,7 @@ async function writeLink(dir: string, link: Link) {
 async function createProject(config: Config, dir: string, values: { name?: string; slug?: string; mode?: string }) {
   const name = values.name || path.basename(dir);
   const mode = values.mode || await detectMode(dir);
-  if (!["server", "static", "serverless"].includes(mode)) throw new Error("--mode must be server, static or serverless");
+  if (!["server", "static", "serverless", "compose"].includes(mode)) throw new Error("--mode must be server, static, serverless or compose");
   let slug = values.slug || slugify(name);
   for (let attempt = 0; ; attempt++) {
     try {
@@ -303,7 +303,7 @@ async function createProject(config: Config, dir: string, values: { name?: strin
   }
 }
 
-async function deployFolder(config: Config, dir: string, values: { name?: string; slug?: string; mode?: string; port?: string }) {
+async function deployFolder(config: Config, dir: string, values: { name?: string; slug?: string; mode?: string; port?: string; service?: string }) {
   const info = await lstat(dir).catch(() => null);
   if (!info?.isDirectory()) throw new Error(`${dir} is not a folder`);
   const projects = await list(config);
@@ -311,16 +311,19 @@ async function deployFolder(config: Config, dir: string, values: { name?: string
   let project = link && link.apiUrl === config.apiUrl ? projects.find(item => item.id === link.projectId) : undefined;
   if (link && !project) console.error("The linked project no longer exists; creating a new one.");
   if (!project) {
+    if (values.service && !values.mode) values.mode = "compose";
+    if (values.service && values.mode !== "compose") throw new Error("--service requires Compose mode");
     const created = await createProject(config, dir, values);
     await writeLink(dir, { projectId: created.id, slug: created.slug, apiUrl: config.apiUrl });
     project = (await list(config)).find(item => item.id === created.id)!;
   } else if (project.repo_url) {
     console.error(`Note: ${project.slug} also deploys from ${project.repo_url}; this upload replaces it until the next push.`);
   }
-  if (values.port) {
-    const port = Number(values.port);
-    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("--port must be 1-65535");
-    await request(config, "/projects/" + project.id + "/config", { method: "PATCH", json: { containerPort: port } });
+  if (values.mode && project.deployment_mode !== values.mode) throw new Error("This folder is linked to a " + project.deployment_mode + " project");
+  if (values.port || values.service) {
+    const port = values.port ? Number(values.port) : undefined;
+    if (port !== undefined && (!Number.isInteger(port) || port < 1 || port > 65535)) throw new Error("--port must be 1-65535");
+    await request(config, "/projects/" + project.id + "/config", { method: "PATCH", json: { containerPort: port, composeService: values.service } });
   }
 
   const { archive, files, bytes, fromGit } = await pack(dir);
@@ -415,7 +418,7 @@ async function main() {
 
   if (command === "deploy") {
     const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
-      name: { type: "string" }, slug: { type: "string" }, mode: { type: "string" }, port: { type: "string" },
+      name: { type: "string" }, slug: { type: "string" }, mode: { type: "string" }, port: { type: "string" }, service: { type: "string" },
     } });
     if (positionals.length > 1) throw new Error(usage);
     const target = positionals[0] ?? ".";
@@ -446,7 +449,7 @@ async function main() {
   const projects = await list(config);
   if (command === "projects") {
     console.table(projects.map(p => ({ slug: p.slug, mode: p.deployment_mode, status: p.active_status ?? "inactive",
-      source: p.repo_url || "upload", url: p.url })));
+      source: p.compose_template || p.repo_url || "upload", url: p.url })));
     return;
   }
   const project = projects.find(p => p.slug === args[0]);

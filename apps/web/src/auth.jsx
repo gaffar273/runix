@@ -39,8 +39,8 @@ export async function api(path, method = "GET", body, key = readKey()) {
   return data;
 }
 
-export function runtimeLogsUrl(id) {
-  return "/api/deployments/" + encodeURIComponent(id) + "/runtime-logs?" + new URLSearchParams({ token: readKey() });
+export function runtimeLogsUrl(id, service) {
+  return "/api/deployments/" + encodeURIComponent(id) + "/runtime-logs?" + new URLSearchParams({ token: readKey(), ...(service && { service }) });
 }
 
 // The signed-in account, loaded once per session.
