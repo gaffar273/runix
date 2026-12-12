@@ -303,10 +303,10 @@ export function DatabaseDetail({ id, projects }) {
           "Linked. Redeploy the project so the app gets the variable.");
       }}>
         <label>Project<select name="projectId" required>
-          {projects.filter(project => !linkedIds.has(project.id)).map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
+          {projects.filter(project => !project.server_id && !linkedIds.has(project.id)).map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
         </select></label>
         <label>Variable<input name="envVar" pattern="[A-Za-z_][A-Za-z0-9_]*" placeholder={data.defaultEnvVar} /></label>
-        <button disabled={busy || !projects.some(project => !linkedIds.has(project.id))}>Link</button>
+        <button disabled={busy || !projects.some(project => !project.server_id && !linkedIds.has(project.id))}>Link</button>
       </form>
       <p className="empty">The app reads its connection URL from <code>{data.defaultEnvVar}</code> unless you choose another name.
         Only your own projects can be linked.</p>

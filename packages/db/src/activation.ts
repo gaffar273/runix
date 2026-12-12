@@ -1,3 +1,5 @@
+import { syncProxy } from "./remote-proxy.js";
+import { remoteEngine } from "@runix/shared/engine";
 import { randomUUID } from "node:crypto";
 import type { createRedisClient } from "@runix/queue";
 import { mappedPort, removeContainer, retireContainer, runContainer, waitForReady } from "@runix/shared/container";
@@ -28,9 +30,10 @@ export async function activateDeployment(redis: ReturnType<typeof createRedisCli
   try {
     await client.query("BEGIN");
     const { rows: [project] } = await client.query(
-      "SELECT slug, active_deployment_id, deployment_mode, env_vars, container_port, health_check_path, memory_limit_mb, cpu_limit, pids_limit FROM projects WHERE id = $1 FOR UPDATE",
+      "SELECT slug, server_id, active_deployment_id, deployment_mode, env_vars, container_port, health_check_path, memory_limit_mb, cpu_limit, pids_limit FROM projects WHERE id = $1 FOR UPDATE",
       [projectId]);
     if (!project) throw new DeploymentError(404, "Project not found");
+    if (project.server_id !== (remoteEngine.getStore()?.id ?? null)) throw new Error("Deployment server changed");
     const { rows: [target] } = await client.query(
       // Locks the row, so a concurrent cancel waits for this activation to finish.
       "SELECT status, static_dir, image_tag FROM deployments WHERE id = $1 AND project_id = $2 FOR UPDATE",
@@ -41,7 +44,7 @@ export async function activateDeployment(redis: ReturnType<typeof createRedisCli
     }
 
     if (!artifact) {
-      const staticSite = project.deployment_mode === "static";
+      const staticSite = !project.server_id && project.deployment_mode === "static";
       if (!["live", "sleeping"].includes(target.status) || !(staticSite ? target.static_dir : target.image_tag)) {
         throw new DeploymentError(400, "Deployment has no successful artifact to restore");
       }
@@ -53,7 +56,7 @@ export async function activateDeployment(redis: ReturnType<typeof createRedisCli
         artifact = { staticDir: target.static_dir };
       } else {
         candidate = `runix-${project.slug}-${randomUUID()}`;
-        const config = { port: project.container_port, env: await projectEnv(projectId, project.env_vars, client) };
+        const config = { port: project.deployment_mode === "static" ? 8080 : project.container_port, env: await projectEnv(projectId, project.env_vars, client) };
         await runContainer(candidate, target.image_tag, config.port, config.env, project,
           { labels: { "runix.project": project.slug, "runix.deployment": deploymentId } });
         const port = await mappedPort(candidate, config.port);
@@ -77,11 +80,15 @@ export async function activateDeployment(redis: ReturnType<typeof createRedisCli
       [deploymentId, staticDir, container?.containerName, container?.port, container?.imageTag,
         project.deployment_mode === "serverless" ? container?.config : null]);
     await client.query("UPDATE projects SET active_deployment_id = $2 WHERE id = $1", [projectId, deploymentId]);
-    const key = `runix:route:${project.slug}`;
-    const value = JSON.stringify({ version: 2, id: deploymentId, type: project.deployment_mode,
-      ...(container ? { port: container.port } : { staticDir }) });
-    published = { key, value };
-    await redis.set(key, value, { EX: 300 });
+    if (project.server_id) {
+      await syncProxy(client);
+    } else {
+      const key = `runix:route:${project.slug}`;
+      const value = JSON.stringify({ version: 2, id: deploymentId, type: project.deployment_mode,
+        ...(container ? { port: container.port } : { staticDir }) });
+      published = { key, value };
+      await redis.set(key, value, { EX: 300 });
+    }
     await client.query("COMMIT");
   } catch (error) {
     if (published) {

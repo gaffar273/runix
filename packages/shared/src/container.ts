@@ -1,10 +1,7 @@
 import { createConnection } from "node:net";
 import http from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
-
-const docker = promisify(execFile);
+import { docker, remoteEngine } from "./engine.js";
 
 export type ResourceLimits = { memory_limit_mb: number; cpu_limit: number | string; pids_limit: number };
 
@@ -22,13 +19,13 @@ export function appHost(containerName: string) {
 }
 
 export async function ensureAppNetwork() {
-  const inspect = () => docker("docker", ["network", "inspect", "--format", "{{.Driver}}", "runix-apps"]);
+  const inspect = () => docker(["network", "inspect", "--format", "{{.Driver}}", "runix-apps"]);
   let network;
   try {
     network = await inspect();
   } catch {
     try {
-      await docker("docker", ["network", "create", "--driver", "bridge", "runix-apps"]);
+      await docker(["network", "create", "--driver", "bridge", "runix-apps"]);
       return;
     } catch (error) {
       // Another service may have created the network concurrently.
@@ -101,7 +98,7 @@ export async function runContainer(name: string, image: string, port: number, en
   const labels = Object.entries({ ...options.labels, ...ownLabels() })
     .flatMap(([key, value]) => ["--label", `${key}=${value}`]);
   try {
-    await docker("docker", ["run", "-d", "-p", `127.0.0.1::${port}`, "--restart", "unless-stopped", "--init",
+    await docker(["run", "-d", ...(remoteEngine.getStore() ? [] : ["-p", `127.0.0.1::${port}`]), "--restart", "unless-stopped", "--init",
       `--memory=${limits.memory_limit_mb}m`, `--cpus=${limits.cpu_limit}`, `--pids-limit=${limits.pids_limit}`,
       "--security-opt=no-new-privileges", "--network=runix-apps",
       // Without rotation, json-file logs grow until the VM disk is full.
@@ -118,7 +115,8 @@ export async function runContainer(name: string, image: string, port: number, en
  * published, or with direct networking the container's own port.
  */
 export async function mappedPort(name: string, containerPort?: number) {
-  const { stdout } = await docker("docker", containerPort === undefined ? ["port", name] : ["port", name, String(containerPort)]);
+  if (remoteEngine.getStore() && containerPort) return containerPort;
+  const { stdout } = await docker(containerPort === undefined ? ["port", name] : ["port", name, String(containerPort)]);
   const line = stdout.trim().split("\n")[0];
   // Without a container port the line reads "3000/tcp -> 127.0.0.1:49153".
   const port = direct
@@ -132,7 +130,7 @@ export type ContainerState = { running: boolean; startedAt: string; exitCode: nu
 
 export async function containerState(name: string): Promise<ContainerState | null> {
   try {
-    const { stdout } = await docker("docker", ["container", "inspect", "-f",
+    const { stdout } = await docker(["container", "inspect", "-f",
       "{{.State.Running}} {{.State.StartedAt}} {{.State.ExitCode}} {{.RestartCount}} {{.State.OOMKilled}}", name]);
     const [running, startedAt, exitCode, restarts, oomKilled] = stdout.trim().split(" ");
     return { running: running === "true", startedAt, exitCode: Number(exitCode), restarts: Number(restarts) || 0,
@@ -144,13 +142,13 @@ export async function containerState(name: string): Promise<ContainerState | nul
 }
 
 export async function changeContainerState(action: "start" | "stop", name: string) {
-  await docker("docker", action === "stop" ? ["stop", "--time", "10", name] : ["start", name]);
+  await docker(action === "stop" ? ["stop", "--time", "10", name] : ["start", name]);
 }
 
 /** The last lines a container printed, for explaining why it would not start. */
 export async function containerLogs(name: string, tail = 40) {
   try {
-    const { stdout, stderr } = await docker("docker", ["logs", "--tail", String(tail), name], { maxBuffer: 4 * 1024 * 1024 });
+    const { stdout, stderr } = await docker(["logs", "--tail", String(tail), name], { maxBuffer: 4 * 1024 * 1024 });
     return (stdout + stderr).trim();
   } catch {
     return "";
@@ -186,6 +184,18 @@ function httpProbe(host: string, port: number, path: string) {
   });
 }
 
+// Test the same bridge address that the remote Caddy will use. No app ports are published.
+async function probeFromProxy(proxy: string, name: string, port: number, path?: string | null) {
+  const probe = path ? ["wget", "-S", "-T", "2", "-O", "/dev/null", `http://${name}:${port}${path}`]
+    : ["nc", "-z", "-w", "1", name, String(port)];
+  try {
+    await docker(["exec", proxy, ...probe], { timeout: 5000 });
+    return true;
+  } catch {
+    return `Remote proxy could not reach port ${port}${path || ""}`;
+  }
+}
+
 export async function waitForPort(host: string, port: number, timeoutMs = 15_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -216,7 +226,9 @@ export async function waitForReady(name: string, port: number,
     }
     if (!state.running) throw new Error(`The app exited while starting (exit code ${state.exitCode}). See its output below.`);
     const host = appHost(name);
-    const result = healthCheckPath ? await httpProbe(host, port, healthCheckPath) : await tcpProbe(host, port, 1000);
+    const remote = remoteEngine.getStore();
+    const result = remote ? await probeFromProxy(remote.proxy, name, port, healthCheckPath) :
+      healthCheckPath ? await httpProbe(host, port, healthCheckPath) : await tcpProbe(host, port, 1000);
     if (result === true) return;
     lastProblem = typeof result === "string" ? result : `nothing is listening on the container port yet`;
     await delay(500);
@@ -226,15 +238,15 @@ export async function waitForReady(name: string, port: number,
 }
 
 export async function removeContainer(name: string) {
-  await docker("docker", ["rm", "-f", name]);
+  await docker(["rm", "-f", name]);
 }
 
 /** Lets in-flight requests finish (SIGTERM, then SIGKILL after the grace period) before removal. */
 export async function retireContainer(name: string, graceSec = 10) {
-  await docker("docker", ["stop", "--time", String(graceSec), name]).catch(() => {});
+  await docker(["stop", "--time", String(graceSec), name]).catch(() => {});
   await removeContainer(name);
 }
 
 export async function removeImage(tag: string) {
-  await docker("docker", ["image", "rm", tag]).catch(() => {});
+  await docker(["image", "rm", tag]).catch(() => {});
 }

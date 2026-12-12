@@ -1,13 +1,11 @@
 import path from "node:path";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { docker } from "@runix/shared/engine";
 import { cp, lstat, mkdir, rm } from "node:fs/promises";
 import { removeImage } from "@runix/shared/container";
 import { buildImage } from "./docker.js";
 import { readPackageJson } from "./dockerfile.js";
 import type { BuildCommands, BuildInfo } from "./railpack.js";
 
-const docker = promisify(execFile);
 const OUTPUT_DIRS = ["dist", "build", "out", "public"];
 /**
  * Files that mark an app in another language: such a repository is built with Railpack, even
@@ -65,16 +63,16 @@ async function buildInImage(slug: string, deploymentId: string, buildDir: string
       mode: "static", envVars, commands, onLog, signal,
       labels: { "runix.project": slug, "runix.deployment": deploymentId },
     });
-    await docker("docker", ["create", "--name", container, imageTag]);
+    await docker(["create", "--name", container, imageTag]);
     await mkdir(outputDir);
     for (const dir of OUTPUT_DIRS) {
       // A missing directory is the common case, not an error.
-      const copied = await docker("docker", ["cp", `${container}:/app/${dir}`, path.join(outputDir, dir)]).then(() => true, () => false);
+      const copied = await docker(["cp", `${container}:/app/${dir}`, path.join(outputDir, dir)]).then(() => true, () => false);
       if (copied) onLog?.(`Copied build output /app/${dir}\n`);
     }
     return { outputDir, info };
   } finally {
-    await docker("docker", ["rm", "-f", container]).catch(() => {});
+    await docker(["rm", "-f", container]).catch(() => {});
     await removeImage(imageTag);
   }
 }
