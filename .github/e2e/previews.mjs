@@ -50,7 +50,7 @@ async function until(check) {
 }
 async function api(route, method = "GET", data, expected = 200, headers = {}) {
   const response = await fetch("http://127.0.0.1:" + env.API_PORT + route, {
-    method, headers: { Authorization: "Bearer " + key, ...(data && { "Content-Type": "application/json" }), ...headers },
+    method, signal: AbortSignal.timeout(15000), headers: { Authorization: "Bearer " + key, ...(data && { "Content-Type": "application/json" }), ...headers },
     body: JSON.stringify(data),
   });
   const body = await response.text();
@@ -64,11 +64,12 @@ function webhook(data, expected = 202, delivery = randomUUID(), event = "pull_re
 }
 function site(slug) {
   return new Promise((resolve, reject) => {
-    http.get({ host: "127.0.0.1", port: env.PROXY_PORT, headers: { Host: slug + ".localhost" } }, res => {
+    const request = http.get({ host: "127.0.0.1", port: env.PROXY_PORT, headers: { Host: slug + ".localhost" } }, res => {
       let body = "";
       res.on("data", chunk => { body += chunk; });
       res.on("end", () => resolve(res.statusCode === 200 ? body : res.statusCode));
     }).on("error", reject);
+    request.setTimeout(15000, () => request.destroy(new Error("Proxy timeout: " + slug)));
   });
 }
 
@@ -106,6 +107,7 @@ try {
   const second = await commit("second");
   start("api");
   await until(() => api("/health").catch(() => false));
+  console.log("Test API ready");
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { format: "pem", type: "pkcs8" } });
   await db.query("INSERT INTO settings(key,value) VALUES('github_app',$1)", [{ id: 1, privateKey, webhookSecret: secret }]);
   await db.query("INSERT INTO github_installations(id,account_login,account_type) VALUES(42,'test','User')");
@@ -122,6 +124,7 @@ try {
       head: { sha, ref: "feature", repo } } });
   await webhook({ repository, ref: "refs/heads/main", after: prod }, 202, randomUUID(), "push");
   await until(async () => await site("site").catch(() => null) === "production");
+  console.log("Production fixture is live");
   await webhook(event("opened"));
   assert(!await preview());
   await api(config, "PATCH", { previewsEnabled: true, envVars: { SECRET: "production-only" }, buildCommand: "private-command" });
@@ -177,6 +180,7 @@ try {
   await api("/projects/" + parent.id, "DELETE", undefined, 204);
   await until(async () => !await preview() && await site(alternate.slug) === 404);
   assert.deepEqual((await api("/projects")).map(row => row.id), [occupied.id]);
+  console.log("Preview lifecycle complete, checking team access");
   await checkTeams(api, key, async () => {
     await webhook(event("opened"));
     await until(async () => await site("pr-12-team-site") === "first");
@@ -186,7 +190,14 @@ try {
   console.error(logs);
   throw error;
 } finally {
-  for (const child of children) child.kill();
+  // On Linux SIGTERM starts a graceful shutdown. The worker may still be
+  // blocked in XREADGROUP for five seconds and needs Redis to finish quitting.
+  await Promise.all(children.map(child => new Promise(resolve => {
+    if (child.exitCode !== null || child.signalCode !== null) return resolve();
+    const timeout = setTimeout(() => child.kill("SIGKILL"), 12000);
+    child.once("exit", () => { clearTimeout(timeout); resolve(); });
+    child.kill("SIGTERM");
+  })));
   await db?.end();
   for (const id of containers) docker("rm", "-f", id);
   await rm(dir, { recursive: true, force: true, maxRetries: 5 });
