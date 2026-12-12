@@ -1,6 +1,8 @@
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
+import { CADDY_IMAGE } from "@runix/db";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { promisify } from "node:util";
+import { docker, engineEnv, remoteEngine } from "@runix/shared/engine";
 import { access } from "node:fs/promises";
 import {
   containerLogs, dockerEnv, mappedPort, ownLabels, removeContainer, removeImage, runContainer, waitForReady,
@@ -8,8 +10,6 @@ import {
 } from "@runix/shared/container";
 import { generateDockerfile, readPackageJson } from "./dockerfile.js";
 import { prepareRailpack, type BuildCommands, type BuildInfo } from "./railpack.js";
-
-const exec = promisify(execFile);
 
 /** BuildKit in a container of its own, for Railpack builds on engines with the classic image store. */
 export const RAILPACK_BUILDER = "runix-railpack";
@@ -22,14 +22,19 @@ let railpackBuilder: Promise<string[]> | undefined;
  * from one. There the build runs on a `docker-container` builder and the image is loaded back.
  */
 function railpackBuild(onLog?: (chunk: string) => void): Promise<string[]> {
-  railpackBuilder ??= (async () => {
-    const { stdout } = await exec("docker", ["info", "--format", "{{json .DriverStatus}}"], { windowsHide: true });
+  const remote = remoteEngine.getStore();
+  // Remote builders record a temporary pipe address, so create and release them per build.
+  const builder = remote ? RAILPACK_BUILDER + "-" + randomUUID() : RAILPACK_BUILDER;
+  const prepare = async () => {
+    const { stdout } = await docker(["info", "--format", "{{json .DriverStatus}}"]);
     if (stdout.includes("io.containerd.snapshotter")) return ["build"];
     // The builder's container outlives this process and is reused by name when it is recreated.
-    await exec("docker", ["buildx", "inspect", RAILPACK_BUILDER], { windowsHide: true }).catch(() =>
-      exec("docker", ["buildx", "create", "--name", RAILPACK_BUILDER, "--driver", "docker-container"], { windowsHide: true }));
-    return ["buildx", "build", "--builder", RAILPACK_BUILDER, "--load"];
-  })();
+    await docker(["buildx", "inspect", builder]).catch(() =>
+      docker(["buildx", "create", "--name", builder, "--driver", "docker-container"]));
+    return ["buildx", "build", "--builder", builder, "--load"];
+  };
+  if (remote) return prepare();
+  railpackBuilder ??= prepare();
   railpackBuilder.catch(() => { railpackBuilder = undefined; });
   return railpackBuilder.then(args => {
     if (args[0] === "buildx") {
@@ -48,7 +53,7 @@ export function runCommandStream(
   return new Promise((resolve, reject) => {
     const { signal, env } = options;
     if (signal?.aborted) return reject(signal.reason);
-    const child = spawn(cmd, args, { env, windowsHide: true });
+    const child = spawn(cmd, args, { env: cmd === "docker" ? engineEnv(env) : env, windowsHide: true });
     const forward = (data: Buffer) => onLog?.(data.toString());
     child.stdout.on("data", forward);
     child.stderr.on("data", forward);
@@ -128,13 +133,17 @@ export async function buildImage(buildDir: string, imageTag: string, options: {
   const labels = Object.entries({ ...options.labels, ...ownLabels() }).flatMap(([key, value]) => ["--label", `${key}=${value}`]);
   // Railpack's frontend ignores --label: build under a temporary tag, then stamp the labels on.
   const builtTag = info.builder === "railpack" ? `${imageTag}-unlabelled` : imageTag;
+  let build: string[] = [];
   try {
-    const build = info.builder === "railpack" ? await railpackBuild(onLog) : ["build"];
+    build = info.builder === "railpack" ? await railpackBuild(onLog) : ["build"];
     await runCommandStream("docker", [
       ...build, "--progress=plain", "-f", dockerfile, ...labels, ...extraArgs, "-t", builtTag, buildDir,
     ], onLog, { signal: options.signal, env: { ...process.env, ...extraEnv, DOCKER_BUILDKIT: "1" } });
     if (builtTag !== imageTag) await addLabels(builtTag, imageTag, labels, options.signal);
   } finally {
+    if (remoteEngine.getStore() && build[0] === "buildx") {
+      await docker(["buildx", "rm", build[3]]).catch(() => {});
+    }
     await cleanup().catch(() => {});
     if (builtTag !== imageTag) await removeImage(builtTag);
   }
@@ -143,15 +152,20 @@ export async function buildImage(buildDir: string, imageTag: string, options: {
 
 /** A metadata-only build (`FROM image` plus labels): it shares every layer with the original. */
 function addLabels(source: string, target: string, labels: string[], signal?: AbortSignal) {
+  return buildFromStdin([...labels, "-t", target, "-"], `FROM ${source}\n`, signal);
+}
+
+function buildFromStdin(args: string[], file: string, signal?: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
-    const child = spawn("docker", ["build", "-q", ...labels, "-t", target, "-"], {
-      env: { ...process.env, DOCKER_BUILDKIT: "1" }, windowsHide: true, signal,
+    const child = spawn("docker", ["build", "-q", ...args], {
+      env: engineEnv({ ...process.env, DOCKER_BUILDKIT: "1" }), windowsHide: true, signal,
     });
     let stderr = "";
     child.stderr.on("data", chunk => { stderr += chunk; });
     child.on("error", reject);
-    child.on("close", code => code === 0 ? resolve() : reject(new Error(`Labelling the image failed: ${stderr.trim()}`)));
-    child.stdin.end(`FROM ${source}\n`);
+    child.on("close", code => code === 0 ? resolve() : reject(new Error(`Docker build failed: ${stderr.trim()}`)));
+    child.stdin.on("error", reject);
+    child.stdin.end(file);
   });
 }
 
@@ -171,6 +185,7 @@ export async function buildAndRunContainer(
   deploymentId: string,
   buildDir: string,
   options: {
+    staticInfo?: BuildInfo;
     limits: ResourceLimits;
     containerPort?: number;
     envVars?: Record<string, string>;
@@ -188,7 +203,15 @@ export async function buildAndRunContainer(
   onLog?.(`\n--- Building Docker image: ${imageTag} ---\n`);
   let info: BuildInfo;
   try {
-    info = await buildImage(buildDir, imageTag, { mode: "server", containerPort, envVars, labels, commands: options.commands, onLog, signal });
+    if (options.staticInfo) {
+      info = options.staticInfo;
+      // Build only the filtered site directory. Supply our Dockerfile separately over stdin.
+      const flags = Object.entries({ ...labels, ...ownLabels() }).flatMap(([key, value]) => ["--label", key + "=" + value]);
+      await buildFromStdin(["-f", "-", ...flags, "-t", imageTag, buildDir],
+        `FROM ${CADDY_IMAGE}\nCOPY . /srv/\nCMD ["caddy","file-server","--root","/srv","--listen",":8080"]\n`, signal);
+    } else {
+      info = await buildImage(buildDir, imageTag, { mode: "server", containerPort, envVars, labels, commands: options.commands, onLog, signal });
+    }
   } catch (error) {
     await removeImage(imageTag);
     throw error;

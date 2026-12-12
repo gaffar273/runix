@@ -1,3 +1,4 @@
+import { registerServers } from "./servers.js";
 import { registerMetrics } from "./metrics.js";
 import { registerRuntimeLogs } from "./runtime-logs.js";
 import { canAccessProject, checkUserLimits, ownedBy, registerAuth, USER_LIMITS } from "./auth.js";
@@ -12,7 +13,7 @@ import { ensureTunnel, registerTunnel } from "./tunnel.js";
 import { reconcileFunnels, registerFunnels, startFunnels } from "./funnel.js";
 import { registerGithub } from "./github.js";
 import { registerUploads, UPLOADS_ROOT } from "./uploads.js";
-import { activateDeployment, db, DeploymentError, GithubError, loadInstanceId, migrate } from "@runix/db";
+import { activateDeployment, db, DeploymentError, GithubError, loadInstanceId, migrate, syncProxy, withServer } from "@runix/db";
 import { createRedisClient, enqueueDeployment } from "@runix/queue";
 
 const resourceSchema = {
@@ -38,6 +39,7 @@ registerDomains(app, redis);
 registerTunnel(app);
 registerFunnels(app, redis);
 registerDatabases(app);
+registerServers(app);
 
 app.setErrorHandler((error: FastifyError, req, reply) => {
   if (error instanceof DeploymentError) return reply.code(error.statusCode).send({ error: error.message });
@@ -58,7 +60,8 @@ app.post<{ Params: { id: string }; Body: { deploymentId: string } }>("/projects/
   }
 }, async (req) => {
   try {
-    await activateDeployment(redis, req.params.id, req.body.deploymentId);
+    const { rows: [project] } = await db.query("SELECT server_id FROM projects WHERE id=$1", [req.params.id]);
+    await withServer(project?.server_id, () => activateDeployment(redis, req.params.id, req.body.deploymentId));
   } catch (error) {
     if (error instanceof DeploymentError) throw error;
     // Usually the old version would not start again; the reason helps more than a bare 500.
@@ -71,11 +74,11 @@ app.get("/projects", async (req) => {
   const params: unknown[] = [];
   const result = await db.query(
     `SELECT p.id, p.name, p.slug, p.branch, p.repo_url, p.deployment_mode, p.active_deployment_id,
-            d.status AS active_status
-     FROM projects p LEFT JOIN deployments d ON d.id = p.active_deployment_id
+            p.server_id, s.name AS server_name, s.domain, s.https, s.http_port, d.status AS active_status
+     FROM projects p LEFT JOIN servers s ON s.id=p.server_id LEFT JOIN deployments d ON d.id = p.active_deployment_id
      WHERE ${ownedBy(req.caller, "p", params)} ORDER BY p.created_at DESC`, params
   );
-  return result.rows.map(project => ({ ...project, url: projectUrl(project.slug) }));
+  return result.rows.map(project => ({ ...project, url: projectUrl(project.slug, project) }));
 });
 
 app.get("/deployments", async (req) => {
@@ -103,7 +106,7 @@ app.get<{ Params: { id: string } }>("/projects/:id/deployments", async (req) => 
     `SELECT d.id, d.status, d.commit_sha, d.created_at, d.started_at, d.finished_at, d.error_message,
             d.id = p.active_deployment_id AS active,
             d.id IS DISTINCT FROM p.active_deployment_id AND d.status IN ('live', 'sleeping') AND
-              CASE WHEN p.deployment_mode = 'static' THEN d.static_dir IS NOT NULL ELSE d.image_tag IS NOT NULL END AS can_rollback
+              CASE WHEN p.deployment_mode = 'static' AND p.server_id IS NULL THEN d.static_dir IS NOT NULL ELSE d.image_tag IS NOT NULL END AS can_rollback
      FROM deployments d JOIN projects p ON p.id = d.project_id
      WHERE project_id = $1 ORDER BY d.created_at DESC LIMIT 50`, [req.params.id]
   );
@@ -127,10 +130,17 @@ app.post("/projects", { schema: { body: {
     branch: { type: "string", minLength: 1 },
     ...resourceSchema,
     idleTimeoutSec: idleTimeoutSchema,
+    serverId: { type: "string", format: "uuid" },
     deploymentMode: { enum: ["static", "server", "serverless"] }
   }
 } } }, async (req, res) => {
-  const { name, slug, repoUrl, branch, deploymentMode, idleTimeoutSec, memoryLimitMb, cpuLimit, pidsLimit } = req.body as any;
+  const { name, slug, serverId, repoUrl, branch, deploymentMode, idleTimeoutSec, memoryLimitMb, cpuLimit, pidsLimit } = req.body as any;
+  if (serverId) {
+    if (!req.caller.admin) return res.code(403).send({ error: "Only admins can assign remote servers" });
+    if (deploymentMode === "serverless") return res.code(400).send({ error: "Serverless mode requires the local proxy" });
+    const ready = await db.query("SELECT 1 FROM servers WHERE id=$1 AND docker_version IS NOT NULL AND error IS NULL", [serverId]);
+    if (!ready.rowCount) return res.code(409).send({ error: "Check this server before deploying to it" });
+  }
   const limitError = checkUserLimits(req.caller, { memoryLimitMb, cpuLimit });
   if (limitError) return res.code(403).send({ error: limitError });
   if (!req.caller.admin) {
@@ -141,11 +151,11 @@ app.post("/projects", { schema: { body: {
   }
 
   const result = await db.query(
-    `INSERT INTO projects (name, slug, repo_url, branch, deployment_mode, idle_timeout_sec, memory_limit_mb, cpu_limit, pids_limit, user_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+    `INSERT INTO projects (name, slug, repo_url, branch, deployment_mode, idle_timeout_sec, memory_limit_mb, cpu_limit, pids_limit, user_id, server_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
      ON CONFLICT (slug) DO NOTHING RETURNING *`,
     [name, slug, (repoUrl ?? "").trim(), branch ?? "main", deploymentMode ?? "server", idleTimeoutSec ?? 300, memoryLimitMb ?? 256, cpuLimit ?? 0.50, pidsLimit ?? 128,
-      req.caller.id]
+      req.caller.id, serverId]
   );
 
   if (!result.rows[0]) return res.code(409).send({ error: "Slug already in use" });
@@ -254,46 +264,50 @@ app.post<{ Params: { id: string } }>("/deployments/:id/cancel", { schema: { para
 });
 
 app.delete<{ Params: { id: string } }>("/projects/:id", { schema: { params: uuidParams } }, async (req, reply) => {
-  const client = await db.connect();
-  let removed;
-  try {
-    await client.query("BEGIN");
-    const { rows: [project] } = await client.query("SELECT slug FROM projects WHERE id = $1 FOR UPDATE", [req.params.id]);
-    if (!project) {
-      await client.query("ROLLBACK");
-      return reply.code(404).send({ error: "Project not found" });
+  const { rows: [target] } = await db.query("SELECT server_id FROM projects WHERE id=$1", [req.params.id]);
+  return withServer(target?.server_id, async () => {
+    const client = await db.connect();
+    let removed;
+    try {
+      await client.query("BEGIN");
+      const { rows: [project] } = await client.query("SELECT slug FROM projects WHERE id = $1 FOR UPDATE", [req.params.id]);
+      if (!project) {
+        await client.query("ROLLBACK");
+        return reply.code(404).send({ error: "Project not found" });
+      }
+      const artifacts = await client.query(
+        "SELECT container_name, image_tag FROM deployments WHERE project_id = $1", [req.params.id]);
+      const domains = await client.query(
+        "SELECT hostname FROM domains WHERE project_id = $1 UNION SELECT hostname FROM funnels WHERE project_id = $1 AND hostname IS NOT NULL",
+        [req.params.id]);
+      // Running builds notice the missing project when they try to go live and clean up after themselves.
+      await client.query("UPDATE projects SET active_deployment_id = NULL WHERE id = $1", [req.params.id]);
+      await client.query("DELETE FROM projects WHERE id = $1", [req.params.id]);
+      if (target?.server_id) await syncProxy(client);
+      await client.query("COMMIT");
+      removed = { slug: project.slug as string, artifacts: artifacts.rows,
+        domainKeys: domains.rows.map(row => domainKey(row.hostname)) };
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally {
+      client.release();
     }
-    const artifacts = await client.query(
-      "SELECT container_name, image_tag FROM deployments WHERE project_id = $1", [req.params.id]);
-    const domains = await client.query(
-      "SELECT hostname FROM domains WHERE project_id = $1 UNION SELECT hostname FROM funnels WHERE project_id = $1 AND hostname IS NOT NULL",
-      [req.params.id]);
-    // Running builds notice the missing project when they try to go live and clean up after themselves.
-    await client.query("UPDATE projects SET active_deployment_id = NULL WHERE id = $1", [req.params.id]);
-    await client.query("DELETE FROM projects WHERE id = $1", [req.params.id]);
-    await client.query("COMMIT");
-    removed = { slug: project.slug as string, artifacts: artifacts.rows,
-      domainKeys: domains.rows.map(row => domainKey(row.hostname)) };
-  } catch (error) {
-    await client.query("ROLLBACK").catch(() => {});
-    throw error;
-  } finally {
-    client.release();
-  }
 
-  await redis.del([`runix:route:${removed.slug}`, `runix:last_active:${removed.slug}`,
-    `runix:metrics:req:${removed.slug}`, `runix:metrics:err:${removed.slug}`, `runix:metrics:latency:${removed.slug}`, ...removed.domainKeys]).catch(() => {});
-  for (const { container_name, image_tag } of removed.artifacts) {
-    if (container_name) await removeContainer(container_name).catch(() => {});
-    if (image_tag) await removeImage(image_tag);
-  }
-  const staticRoot = path.resolve("data", "static");
-  const staticDir = path.resolve(staticRoot, removed.slug);
-  if (path.dirname(staticDir) === staticRoot) await rm(staticDir, { recursive: true, force: true }).catch(() => {});
-  await rm(path.join(UPLOADS_ROOT, req.params.id), { recursive: true, force: true }).catch(() => {});
-  // Its Funnel node (if any) leaves the tailnet; the row went with the project.
-  reconcileFunnels(redis).catch(() => {});
-  return reply.code(204).send();
+    await redis.del([`runix:route:${removed.slug}`, `runix:last_active:${removed.slug}`,
+      `runix:metrics:req:${removed.slug}`, `runix:metrics:err:${removed.slug}`, `runix:metrics:latency:${removed.slug}`, ...removed.domainKeys]).catch(() => {});
+    for (const { container_name, image_tag } of removed.artifacts) {
+      if (container_name) await removeContainer(container_name).catch(() => {});
+      if (image_tag) await removeImage(image_tag);
+    }
+    const staticRoot = path.resolve("data", "static");
+    const staticDir = path.resolve(staticRoot, removed.slug);
+    if (path.dirname(staticDir) === staticRoot) await rm(staticDir, { recursive: true, force: true }).catch(() => {});
+    await rm(path.join(UPLOADS_ROOT, req.params.id), { recursive: true, force: true }).catch(() => {});
+    // Its Funnel node (if any) leaves the tailnet; the row went with the project.
+    reconcileFunnels(redis).catch(() => {});
+    return reply.code(204).send();
+  });
 });
 
 app.get<{ Params: { id: string } }>("/deployments/:id", { schema: { params: uuidParams } }, async (req, reply) => {

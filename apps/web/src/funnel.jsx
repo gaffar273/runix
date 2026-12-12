@@ -32,7 +32,7 @@ export function FunnelSettings() {
     try {
       const [funnel, list] = await Promise.all([api("/admin/tailscale"), api("/projects")]);
       setData(funnel);
-      setProjects(list);
+      setProjects(list.filter(p => !p.server_id));
     } catch (err) { setError(err.message); }
   }
   useEffect(() => { if (isAdmin) load(); }, [isAdmin]);

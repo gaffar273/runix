@@ -1,12 +1,9 @@
 import path from "node:path";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { docker } from "@runix/shared/engine";
 import { readdir, rm, stat } from "node:fs/promises";
-import { db } from "@runix/db";
+import { withServer, db } from "@runix/db";
 import { instanceId, removeContainer, removeImage } from "@runix/shared/container";
 import { RAILPACK_BUILDER } from "./docker.js";
-
-const docker = promisify(execFile);
 
 /** How many inactive successful deployments per project stay available for rollback. */
 const KEEP = Math.max(1, Number(process.env.RUNIX_KEEP_DEPLOYMENTS) || 5);
@@ -49,7 +46,7 @@ export async function pruneProjectArtifacts(projectId: string, log: (message: st
 async function removeOrphanContainers() {
   // App containers only (runix.managed): system containers such as Funnel nodes carry the
   // instance label too. Docker ANDs the two filters.
-  const { stdout } = await docker("docker", ["ps", "-a", "--filter", "label=runix.managed=true",
+  const { stdout } = await docker(["ps", "-a", "--filter", "label=runix.managed=true",
     "--filter", `label=runix.instance=${instanceId()}`, "--format", "{{.Names}}"]);
   const names = stdout.split("\n").map(name => name.trim()).filter(Boolean);
   if (!names.length) return;
@@ -58,7 +55,7 @@ async function removeOrphanContainers() {
   for (const name of names) {
     if (referenced.has(name)) continue;
     // A container that is still being started or rolled back is not referenced yet: give it time.
-    const { stdout: created } = await docker("docker", ["inspect", "-f", "{{.Created}}", name]).catch(() => ({ stdout: "" }));
+    const { stdout: created } = await docker(["inspect", "-f", "{{.Created}}", name]).catch(() => ({ stdout: "" }));
     const age = Date.now() - Date.parse(created.trim());
     if (!(age > 30 * 60_000)) continue;
     console.log(`Removing orphaned container ${name}`);
@@ -76,16 +73,21 @@ async function removeStaleCheckouts() {
 }
 
 async function sweep() {
-  const projects = await db.query("SELECT id FROM projects");
-  for (const { id } of projects.rows) await pruneProjectArtifacts(id).catch(error => console.error("Prune failed:", error.message));
-  await removeOrphanContainers().catch(error => console.error("Orphan cleanup failed:", error.message));
+  const servers = await db.query("SELECT id FROM servers WHERE docker_version IS NOT NULL");
+  for (const serverId of [null, ...servers.rows.map(row => row.id)]) {
+    await withServer(serverId, async () => {
+      const projects = await db.query("SELECT id FROM projects WHERE server_id IS NOT DISTINCT FROM $1", [serverId]);
+      for (const { id } of projects.rows) await pruneProjectArtifacts(id).catch(error => console.error("Prune failed:", error.message));
+      await removeOrphanContainers();
+    }).catch(error => console.error("Server cleanup failed:", error.message));
+  }
   await removeStaleCheckouts();
   // Dangling layers from this install's rebuilt tags, and build cache nobody used for three days.
   // Build cache has no labels, so that prune is engine-wide; it only makes later builds slower.
-  await docker("docker", ["image", "prune", "-f", "--filter", `label=runix.instance=${instanceId()}`]).catch(() => {});
-  await docker("docker", ["builder", "prune", "-f", "--filter", "until=72h"]).catch(() => {});
+  await docker(["image", "prune", "-f", "--filter", `label=runix.instance=${instanceId()}`]).catch(() => {});
+  await docker(["builder", "prune", "-f", "--filter", "until=72h"]).catch(() => {});
   // Railpack builds on engines with the classic image store keep their cache in this builder.
-  await docker("docker", ["buildx", "prune", "-f", "--builder", RAILPACK_BUILDER, "--filter", "until=72h"]).catch(() => {});
+  await docker(["buildx", "prune", "-f", "--builder", RAILPACK_BUILDER, "--filter", "until=72h"]).catch(() => {});
 }
 
 export function startJanitor() {

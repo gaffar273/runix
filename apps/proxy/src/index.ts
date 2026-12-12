@@ -227,7 +227,7 @@ async function startProxy() {
       `SELECT p.deployment_mode, d.id, d.container_name, d.port, d.static_dir, d.status
        FROM projects p
        LEFT JOIN deployments d ON p.active_deployment_id = d.id
-       WHERE p.slug = $1`,
+       WHERE p.slug = $1 AND p.server_id IS NULL`,
       [slug]
     );
 

@@ -47,9 +47,9 @@ async function reachesThisServer(hostname: string) {
 }
 
 /** Whether a domain's DNS already reaches this server. */
-async function dnsStatus(resolver: Resolver, hostname: string, server: string[]): Promise<DnsStatus> {
+async function dnsStatus(resolver: Resolver, hostname: string, server: string[], mode: string): Promise<DnsStatus> {
   const found = await addresses(resolver, hostname);
-  if (runixMode === "tunnel") {
+  if (mode === "tunnel") {
     if (!found.length) return { status: "missing", addresses: found };
     return { status: await reachesThisServer(hostname) ? "ok" : "elsewhere", addresses: found };
   }
@@ -66,13 +66,13 @@ export function registerDomains(app: FastifyInstance, redis: ReturnType<typeof c
     const hostname = (req.query.domain || "").toLowerCase();
     const slug = projectSlug(hostname);
     const result = slug
-      ? await db.query("SELECT 1 FROM projects WHERE slug = $1", [slug])
-      : await db.query("SELECT 1 FROM domains WHERE hostname = $1 AND verified_at IS NOT NULL", [hostname]);
+      ? await db.query("SELECT 1 FROM projects WHERE slug = $1 AND server_id IS NULL", [slug])
+      : await db.query("SELECT 1 FROM domains d JOIN projects p ON p.id=d.project_id WHERE p.server_id IS NULL AND hostname = $1 AND verified_at IS NOT NULL", [hostname]);
     if (result.rowCount) return reply.code(200).send();
     // The www/apex counterpart of a verified domain that redirects it gets a certificate too.
     const counterpart = slug ? null : wwwCounterpart(hostname);
     const redirect = counterpart && await db.query(
-      "SELECT 1 FROM domains WHERE hostname = $1 AND verified_at IS NOT NULL AND redirect_www", [counterpart]);
+      "SELECT 1 FROM domains d JOIN projects p ON p.id=d.project_id WHERE p.server_id IS NULL AND hostname = $1 AND verified_at IS NOT NULL AND redirect_www", [counterpart]);
     return reply.code(redirect && redirect.rowCount ? 200 : 403).send();
   });
 
@@ -122,7 +122,7 @@ export function registerDomains(app: FastifyInstance, redis: ReturnType<typeof c
   }
 
   app.get<{ Params: { id: string } }>("/projects/:id/domains", { schema: { params: uuidParams } }, async (req, reply) => {
-    const { rows: [project] } = await db.query("SELECT slug FROM projects WHERE id = $1", [req.params.id]);
+    const { rows: [project] } = await db.query("SELECT slug, domain, https FROM projects p LEFT JOIN servers s ON s.id=p.server_id WHERE p.id=$1", [req.params.id]);
     if (!project) return reply.code(404).send({ error: "Project not found" });
     const { rows } = await db.query(
       `SELECT d.hostname, d.created_at, d.verified_at, d.verification_token, d.redirect_www,
@@ -131,7 +131,9 @@ export function registerDomains(app: FastifyInstance, redis: ReturnType<typeof c
        FROM domains d WHERE d.project_id = $1 ORDER BY d.created_at`,
       [req.params.id]);
     const resolver = new Resolver({ timeout: 3000, tries: 1 });
-    const server = await serverAddresses(resolver);
+    const mode = project.domain ? (project.https ? "public" : "lan") : runixMode;
+    const appHost = project.slug + "." + (project.domain || baseDomain);
+    const server = project.domain ? await addresses(resolver, appHost) : await serverAddresses(resolver);
     const domains = await Promise.all(rows.map(async row => {
       // Pending domains are checked on every listing, so the dashboard shows them going live.
       const ownership = row.verified_at ? "verified" : await checkOwnership(resolver, row.hostname, req.params.id, row.verification_token);
@@ -143,27 +145,27 @@ export function registerDomains(app: FastifyInstance, redis: ReturnType<typeof c
         // Another project proved ownership first: this claim can only be removed.
         taken: ownership === "taken",
         verification: ownership === "verified" ? null : verificationRecord(row.hostname, row.verification_token),
-        dns: await dnsStatus(resolver, row.hostname, server),
+        dns: await dnsStatus(resolver, row.hostname, server, mode),
         // The www/apex counterpart, and whether it redirects here. `blocked`: it is served as a
         // domain of its own, which wins over the redirect.
         www: counterpart && {
           hostname: counterpart,
           redirect: row.redirect_www,
           blocked: row.redirect_www && row.counterpart_served,
-          dns: row.redirect_www ? await dnsStatus(resolver, counterpart, server) : null,
+          dns: row.redirect_www ? await dnsStatus(resolver, counterpart, server, mode) : null,
         },
       };
     }));
     reply.header("Cache-Control", "no-store");
-    const tunnel = runixMode === "tunnel" ? await tunnelId() : null;
+    const tunnel = mode === "tunnel" ? await tunnelId() : null;
     return {
       domains,
       // What the DNS records should point to, for the instructions in the dashboard. Behind a
       // tunnel a domain is a proxied CNAME to the tunnel (and a public hostname of the tunnel).
       target: {
-        mode: runixMode,
+        mode,
         addresses: server,
-        cname: tunnel ? `${tunnel}.cfargotunnel.com` : baseDomain === "localhost" ? null : `${project.slug}.${baseDomain}`,
+        cname: tunnel ? `${tunnel}.cfargotunnel.com` : !project.domain && baseDomain === "localhost" ? null : appHost,
       },
     };
   });
@@ -181,6 +183,8 @@ export function registerDomains(app: FastifyInstance, redis: ReturnType<typeof c
     } catch (error) {
       return reply.code(400).send({ error: (error as Error).message });
     }
+    const reserved = await db.query("SELECT 1 FROM servers WHERE $1 LIKE '%.' || domain", [hostname]);
+    if (reserved.rowCount) return reply.code(409).send({ error: "This domain belongs to a Runix server." });
     const { rows: claims } = await db.query(
       "SELECT project_id, verified_at FROM domains WHERE hostname = $1 AND (verified_at IS NOT NULL OR project_id = $2)",
       [hostname, req.params.id]);

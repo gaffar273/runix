@@ -246,7 +246,7 @@ export function registerFunnels(app: FastifyInstance, redis: Redis) {
     const projectId = req.body.projectId ?? null;
     let fallback = "runix";
     if (projectId) {
-      const { rows: [project] } = await db.query("SELECT slug FROM projects WHERE id = $1", [projectId]);
+      const { rows: [project] } = await db.query("SELECT slug FROM projects WHERE id = $1 AND server_id IS NULL", [projectId]);
       if (!project) return reply.code(404).send({ error: "Project not found" });
       fallback = project.slug;
     }

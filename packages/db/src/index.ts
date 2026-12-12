@@ -6,3 +6,5 @@ export * from "./github.js";
 export * from "./instance.js";
 export * from "./databases.js";
 export * from "./backup-storage.js";
+export * from "./ssh.js";
+export * from "./remote-proxy.js";

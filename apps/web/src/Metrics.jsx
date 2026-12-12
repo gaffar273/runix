@@ -30,10 +30,10 @@ export function Metrics({ projectId }) {
     {metrics && <dl className="details">
       <div><dt>CPU</dt><dd>{container ? container.cpuPercent + "%" : "—"}</dd></div>
       <div><dt>RAM usage / limit</dt><dd>{container ? container.memoryUsage + " / " + container.memoryLimit : "—"}</dd></div>
-      <div><dt>Total requests</dt><dd>{proxy.requests.toLocaleString()}</dd></div>
+      {proxy && <><div><dt>Total requests</dt><dd>{proxy.requests.toLocaleString()}</dd></div>
       <div><dt>5xx errors</dt><dd>{proxy.errors.toLocaleString()}</dd></div>
       <div><dt>Average latency</dt><dd>{latency(proxy.avgLatencyMs)}</dd></div>
-      <div><dt>95th percentile latency</dt><dd>{latency(proxy.p95LatencyMs)}</dd></div>
+      <div><dt>95th percentile latency</dt><dd>{latency(proxy.p95LatencyMs)}</dd></div></>}
     </dl>}
   </section>;
 }
