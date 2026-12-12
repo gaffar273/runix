@@ -63,6 +63,9 @@ jobs:
           npm run migrate
           npm run migrate
 
+      - name: Check pull request previews and team permissions
+        run: node .github/e2e/previews.mjs
+
       - name: Boot the API and call it
         run: |
           npx tsx apps/api/src/index.ts > api.log 2>&1 &

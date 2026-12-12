@@ -1,6 +1,7 @@
 import { mkdir, rm } from "node:fs/promises";
 import { deployCompose, recoverCompose } from "./compose.js";
 import { hostname } from "node:os";
+import { removeContainer, removeImage } from "@runix/shared/container";
 import { projectUrl } from "@runix/shared/domain";
 import { activateDeployment, db, githubRepo, linkedDatabaseEnv, loadInstanceId, migrate, repoToken, withServer } from "@runix/db";
 import { createRedisClient, DEPLOY_STREAM, enqueueDeployment, type RedisClient } from "@runix/queue";
@@ -89,7 +90,7 @@ async function processMessage(redis: RedisClient, messageId: string, deploymentI
     try {
       const { rows: [row] } = await db.query(
         "UPDATE deployments SET updated_at = NOW() WHERE id = $1 RETURNING status", [deploymentId]);
-      if (row?.status === "cancelled") controller.abort(new Cancelled());
+      if (!row || row.status === "cancelled") controller.abort(new Cancelled());
     } catch { /* Postgres hiccup: try again on the next beat */ }
   }, HEARTBEAT_MS);
   const timeout = setTimeout(() => controller.abort(
@@ -155,8 +156,8 @@ async function processMessage(redis: RedisClient, messageId: string, deploymentI
       appendLog(`Unpacked ${files} files\n`);
     } else {
       if (!project.repo_url) throw new Error("This project has no repository and no upload. Deploy it with runix deploy.");
-      appendLog(`Cloning ${project.repo_url} (${project.commit_sha?.slice(0, 7) ?? project.branch})...\n`);
-      const token = await repoToken(project.repo_url, project.user_id).catch(error => {
+      appendLog(`Cloning ${project.repo_url.replace(/\/\/[^/@\s]+@/g, "//***@")} (${project.commit_sha?.slice(0, 7) ?? project.branch})...\n`);
+      const token = await repoToken(project.repo_url, project.user_id, project.project_id).catch(error => {
         appendLog(`Could not get GitHub access (${error.message}); trying without it\n`);
         return null;
       });
@@ -212,10 +213,25 @@ async function processMessage(redis: RedisClient, messageId: string, deploymentI
       // The dashboard shows what was detected next to the command overrides.
       await db.query("UPDATE projects SET build_info = $2 WHERE id = $1", [project.project_id, JSON.stringify(deployed.info)])
         .catch(() => {});
-      controller.signal.throwIfAborted();
-      await activateDeployment(redis, project.project_id, deploymentId, deployed.type === "static"
-        ? deployed
-        : { ...deployed, config: { port: project.container_port, env: envVars } });
+      try {
+        controller.signal.throwIfAborted();
+        await activateDeployment(redis, project.project_id, deploymentId, deployed.type === "static"
+          ? deployed
+          : { ...deployed, config: { port: project.container_port, env: envVars } });
+      } catch (error) {
+        // A new PR commit or close can cancel between readiness and activation.
+        // These artifacts were never recorded, so project cleanup cannot find them.
+        const { rows: [row] } = await db.query("SELECT status FROM deployments WHERE id=$1", [deploymentId]);
+        if (!row || row.status === "cancelled") {
+          if (deployed.type === "static") await rm(deployed.staticDir, { recursive: true, force: true });
+          else {
+            await removeContainer(deployed.containerName).catch(() => {});
+            await removeImage(deployed.imageTag);
+          }
+          throw new Cancelled();
+        }
+        throw error;
+      }
 
       const url = projectUrl(project.slug, project);
       appendLog(`\n${deployed.type === "server" ? "LIVE AT" : "LIVE STATIC SITE AT"}: ${url}\n`);
@@ -233,7 +249,6 @@ async function processMessage(redis: RedisClient, messageId: string, deploymentI
       await enqueueDeployment(redis, deploymentId).catch(() => {});
     } else if (reason instanceof Cancelled) {
       appendLog("\n--- Deployment cancelled ---\n");
-      await db.query("UPDATE deployments SET finished_at = NOW() WHERE id = $1", [deploymentId]);
     } else if (claimed) {
       const message = reason?.message ?? "Unknown build error";
       console.error(`Deployment ${deploymentId} failed:`, message);
@@ -258,6 +273,10 @@ async function processMessage(redis: RedisClient, messageId: string, deploymentI
     await flushLogs().catch((error) => console.error(`Could not flush build logs for ${deploymentId}:`, error));
     if (remoteSite) await rm(remoteSite, { recursive: true, force: true }).catch(() => {});
     if (buildDir) await rm(buildDir, { recursive: true, force: true }).catch(() => {});
+    // A cancellation may race a build error before the heartbeat notices it.
+    if (claimed) await db.query(
+      "UPDATE deployments SET finished_at=NOW() WHERE id=$1 AND status='cancelled' AND finished_at IS NULL",
+      [deploymentId]).catch(() => {});
     // Ack once handled (even failed) so it is not retried; failures are recorded in Postgres.
     if (acknowledge) await redis.xAck(DEPLOY_STREAM, GROUP, messageId);
   }

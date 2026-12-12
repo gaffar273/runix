@@ -16,12 +16,12 @@ export const USER_LIMITS = {
 
 /**
  * Who is calling. `id` is null for the root key (RUNIX_API_KEY), which the server itself uses and
- * which sees every project; every account sees only its own projects, admins included.
+ * which sees every project. Accounts see personal and team projects, including server admins.
  */
 export type Caller = { id: string | null; admin: boolean; root: boolean };
 
 declare module "fastify" {
-  interface FastifyRequest { caller: Caller }
+  interface FastifyRequest { caller: Caller; projectRole?: Role }
 }
 
 export async function hashPassword(password: string) {
@@ -67,23 +67,32 @@ const PUBLIC = new Set(["GET /health", "POST /webhooks/github", "GET /auth/confi
   "GET /internal/instance"]);
 const PROJECT_ROUTES = new Set(["/projects/:id", "/projects/:id/rollback", "/projects/:id/config", "/projects/:id/deployments",
   "/projects/:id/metrics", "/projects/:id/uploads", "/projects/:id/domains", "/projects/:id/domains/:hostname",
-  "/projects/:id/databases"]);
+  "/projects/:id/databases", "/projects/:id/team"]);
 const DEPLOYMENT_ROUTES = new Set(["/deployments/:id", "/deployments/:id/logs", "/deployments/:id/cancel", "/deployments/:id/runtime-logs"]);
 const ROOT_ONLY = new Set(["/internal/tls"]);
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** True when the caller may use this project (the root key may use every project). */
-export async function canAccessProject(caller: Caller, projectId: string) {
-  if (!uuid.test(projectId)) return false;
-  const { rows: [row] } = await db.query("SELECT user_id FROM projects WHERE id = $1", [projectId]);
-  return Boolean(row && (caller.root || row.user_id === caller.id));
+const rank = { viewer: 0, developer: 1, admin: 2, owner: 3 };
+export type Role = keyof typeof rank;
+export function permits(role: Role | undefined, minimum: Role) {
+  return role !== undefined && rank[role] >= rank[minimum];
 }
 
-/** SQL condition limiting a query to the caller's projects; `alias` names the projects table. */
-export function ownedBy(caller: Caller, alias: string, params: unknown[]) {
-  if (caller.root) return "TRUE";
-  params.push(caller.id);
-  return `${alias}.user_id = $${params.length}`;
+// Read the membership on every request so existing sessions and keys follow role changes.
+export async function accessFor(caller: Caller, id: string, deployment = false) {
+  if (!uuid.test(id)) return;
+  const { rows: [project] } = await db.query<{ role: Role; preview_number: number | null }>(
+    `SELECT CASE WHEN $3 THEN 'owner' ELSE a.role END AS role, p.preview_number
+     FROM projects p LEFT JOIN project_access a ON a.project_id=p.id AND a.user_id=$2
+     ${deployment ? "JOIN deployments d ON d.project_id=p.id WHERE d.id=$1" : "WHERE p.id=$1"}
+     AND ($3 OR a.role IS NOT NULL)`, [id, caller.id, caller.root]);
+  return project;
+}
+
+// Body-based project references (database links, deploy and upload) also require write access.
+export async function canAccessProject(caller: Caller, projectId: string, minimum: Role = "admin") {
+  const project = await accessFor(caller, projectId);
+  return Boolean(project && !project.preview_number && permits(project.role, minimum));
 }
 
 /** An error message when a non-admin asks for more than USER_LIMITS allows, otherwise null. */
@@ -142,14 +151,17 @@ export function registerAuth(app: FastifyInstance) {
 
     if (ROOT_ONLY.has(route) && !req.caller.root) return reply.code(403).send({ error: "Forbidden" });
     const { id } = (req.params ?? {}) as { id?: string };
-    if (id && PROJECT_ROUTES.has(route) && !await canAccessProject(req.caller, id)) {
-      return reply.code(404).send({ error: "Project not found" });
-    }
-    if (id && DEPLOYMENT_ROUTES.has(route) && !req.caller.root) {
-      const owned = uuid.test(id) && (await db.query(
-        "SELECT 1 FROM deployments d JOIN projects p ON p.id = d.project_id WHERE d.id = $1 AND p.user_id = $2",
-        [id, req.caller.id])).rowCount;
-      if (!owned) return reply.code(404).send({ error: "Deployment not found" });
+    const deployment = DEPLOYMENT_ROUTES.has(route);
+    if (id && (deployment || PROJECT_ROUTES.has(route))) {
+      const project = await accessFor(req.caller, id, deployment);
+      if (!project || (!deployment && project.preview_number && req.method !== "GET")) {
+        return reply.code(404).send({ error: deployment ? "Deployment not found" : "Project not found" });
+      }
+      const minimum = ["/projects/:id/metrics", "/projects/:id/deployments", "/deployments/:id"].includes(route)
+        ? "viewer" : deployment || ["/projects/:id/rollback", "/projects/:id/uploads"].includes(route)
+          ? "developer" : "admin";
+      if (!permits(project.role, minimum)) return reply.code(403).send({ error: "Your team role does not allow this action" });
+      req.projectRole = project.role;
     }
   });
 

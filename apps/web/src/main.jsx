@@ -6,7 +6,13 @@ import "@fontsource-variable/geist";
 import "./coolify/theme.css";
 import { copyTextToClipboard } from "./coolify/clipboard.js";
 import "./style.css";
-import { Account, AdminSettings, api, AuthGate, KeySettings, logout, runtimeLogsUrl, useMe } from "./auth.jsx";
+import "./workspace.css";
+import { useEventListener, useInterval, useLocalStorage } from "usehooks-ts";
+import { ArrowLeft, ArrowRight, GitCommitHorizontal } from "lucide-react";
+import { Catalog, ProjectMark, relativeTime } from "./catalog.jsx";
+import { Teams, manages } from "./teams.jsx";
+import { Navigation } from "./navigation.jsx";
+import { Account, AdminSettings, api, AuthGate, KeySettings, runtimeLogsUrl, useMe } from "./auth.jsx";
 import { GithubReturn, GithubSettings, RepoPicker, slugify } from "./github.jsx";
 import { TunnelSettings } from "./tunnel.jsx";
 import { FunnelSettings } from "./funnel.jsx";
@@ -59,7 +65,7 @@ function CliDeploy() {
 }
 
 // Adapted from Coolify's project/add-empty.blade.php.
-function CreateProject({ onCreate, onCancel }) {
+function CreateProject({ onCreate, onCancel, teams, scope }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [mode, setMode] = useState("server");
@@ -92,6 +98,7 @@ function CreateProject({ onCreate, onCancel }) {
     try {
       const data = Object.fromEntries(new FormData(event.currentTarget));
       if (!data.serverId) delete data.serverId;
+      if (!data.teamId) delete data.teamId;
       if (!data.containerPort) delete data.containerPort;
       if (template) Object.assign(data, { deploymentMode: "compose", composeTemplate: template.id });
       await onCreate(await api("/projects", "POST", data));
@@ -118,6 +125,10 @@ function CreateProject({ onCreate, onCancel }) {
     <p className="divider-or">or enter the details yourself</p></>}
     <form className="card editor" onSubmit={submit}>
     <h2>Project details</h2>
+    {teams.some(t => manages(t.role)) && <label>Workspace<select name="teamId" defaultValue={teams.some(t => t.id === scope && manages(t.role)) ? scope : ""}>
+      <option value="">Personal</option>
+      {teams.filter(t => manages(t.role)).map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+    </select></label>}
     <label>Project name<input name="name" required autoFocus placeholder="Storefront" value={fields.name} onChange={change("name")} /></label>
     <label>Subdomain slug<input name="slug" required maxLength="63" pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?" placeholder="storefront" value={fields.slug} onChange={change("slug")} /></label>
     {!template && <><label>Git repository<input name="repoUrl" required placeholder="https://github.com/owner/repo" value={fields.repoUrl} onChange={change("repoUrl")} /></label>
@@ -442,8 +453,38 @@ const configurationSections = [
   ["webhooks", "Webhooks"]
 ];
 
+function PreviewSettings({ project, previews, refreshProjects }) {
+  const [pending, setPending] = useState(null);
+  const [error, setError] = useState("");
+  async function toggle(enabled) {
+    if (!enabled && previews.length && !confirm("Remove all previews for this project, including their volumes?")) return;
+    setPending(enabled);
+    setError("");
+    try {
+      await api("/projects/" + project.id + "/config", "PATCH", { previewsEnabled: enabled });
+      await refreshProjects();
+    } catch (err) { setError(err.message); }
+    finally { setPending(null); }
+  }
+  return <>
+    <h3>Pull request previews</h3>
+    <label className="logFollow wwwToggle">
+      <input type="checkbox" disabled={pending !== null} checked={pending ?? project.previews_enabled} onChange={event => toggle(event.target.checked)} />
+      Deploy pull requests targeting {project.branch}
+    </label>
+    <p className="empty">Each same-repository PR gets a public URL until it closes. Only enable this for trusted contributors.
+      Previews omit project variables, linked databases and custom commands. Forks are skipped.</p>
+    <p className="empty">Subscribe to Pull requests in GitHub. To post preview links, use the GitHub App with read and write access to Pull requests.</p>
+    {error && <p role="alert">{error}</p>}
+    {previews.map(p => <div className="domainRow" key={p.id}>
+      <a href={"#project/" + p.id + "/deployments"}>PR #{p.preview_number} · Deployments</a>
+      {p.active_deployment_id ? <a href={p.url} target="_blank" rel="noreferrer">{p.url} ↗</a> : <span className="empty">No live preview</span>}
+    </div>)}
+  </>;
+}
+
 // Adapted from Coolify's application/configuration.blade.php.
-function ProjectConfiguration({ project, section }) {
+function ProjectConfiguration({ project, section, previews, refreshProjects }) {
   const settingsLink = "#project/" + project.id + "/settings";
   let content;
   if (section === "domains") {
@@ -465,8 +506,9 @@ function ProjectConfiguration({ project, section }) {
     content = <section className="card editor">
       <h2>GitHub webhook</h2>
       <label>Payload URL<input readOnly value={endpoint} onFocus={event => event.currentTarget.select()} /></label>
-      <p className="empty">Use JSON and push events. Set the same secret in GitHub and <code>GITHUB_WEBHOOK_SECRET</code> on this Runix instance.</p>
+      <p className="empty">The GitHub App sends events here automatically. For a manual webhook, choose JSON and push events, then set the same secret in GitHub and <code>GITHUB_WEBHOOK_SECRET</code> on this Runix instance.</p>
       <p className="empty">Pushes to <code>{project.branch}</code> deploy automatically when GitHub can reach this URL.</p>
+      {/github\.com[/:]/i.test(project.repo_url) && <PreviewSettings project={project} previews={previews} refreshProjects={refreshProjects} />}
     </section>;
   } else {
     content = <Config key={section} project={project} variables={section === "environment"} />;
@@ -507,7 +549,8 @@ function ProjectDeployments({ project, history, rollback, busy }) {
     {matches?.length ? <div className="deploymentGroup">
       <div className="eventColumns"><span>Deployment</span><span>Source</span><span>Status</span><span>Created</span></div>
       {matches.map(deployment => <div className="deploymentEvent" key={deployment.id}>
-        <strong><a href={deploymentLink({ ...deployment, project_id: project.id })}><code>{deployment.id.slice(0, 8)}</code></a>
+        <strong>{project.role === "viewer" ? <code>{deployment.id.slice(0, 8)}</code> :
+          <a href={deploymentLink({ ...deployment, project_id: project.id })}><code>{deployment.id.slice(0, 8)}</code></a>}
           {deployment.active && " (active)"}</strong>
         <small className="eventSource"><code>{deployment.commit_sha?.slice(0, 7) || "Manual"}</code></small>
         <DeploymentStatus status={deployment.status} />
@@ -519,15 +562,16 @@ function ProjectDeployments({ project, history, rollback, busy }) {
   </section>;
 }
 
-function Project({ project, page, detail, refreshProjects }) {
+function Project({ project, page, detail, refreshProjects, previews }) {
   const [history, setHistory] = useState(null);
   const [logs, setLogs] = useState(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
   const [runtimeId, setRuntimeId] = useState(null);
-  const deploymentsPage = page === "deployments";
-  const id = deploymentsPage ? detail : "";
+  const configurable = !project.preview_number && manages(project.role);
+  const deploymentsPage = page === "deployments" || (!configurable && page !== "metrics");
+  const id = page === "deployments" && project.role !== "viewer" ? detail : "";
   const logStatus = logs?.id === id ? logs : null;
 
   useEffect(() => {
@@ -584,20 +628,23 @@ function Project({ project, page, detail, refreshProjects }) {
   const projectLink = "#project/" + project.id;
   const isLive = Boolean(project.active_deployment_id) || logStatus?.status === "live" || history?.some(deployment => deployment.status === "live");
   return <>
+    <a className="backLink" href="#overview"><ArrowLeft /> Projects</a>
     <div className="projectTitle resourceTitle">
       <div className="resourceIdentity">
-        <h1>{project.name}</h1>
+        <ProjectMark id={project.id} /><h1>{project.name}</h1>
+        {project.team_id && <span className="roleTag">{project.team_name} · {project.role}</span>}
         <DeploymentStatus status={project.active_status ?? (isLive ? "live" : "inactive")} />
       </div>
       <div className="resourceActions">
         {isLive && <a className="quiet actionLink" href={project.url} target="_blank" rel="noreferrer">Open app ↗</a>}
-        <button onClick={deploy} disabled={busy}>{busy ? "Queuing…" : "Deploy"}</button>
+        {project.preview_number ? <a className="quiet actionLink" href={"#project/" + project.preview_parent_id + "/settings/webhooks"}>Parent project</a> :
+          project.role !== "viewer" && <button onClick={deploy} disabled={busy}>{busy ? "Queuing…" : "Deploy"}</button>}
       </div>
     </div>
     <p className="resourceSource">{project.compose_template ? "One-click app · " + project.compose_template : project.repo_url ? <>{project.repo_url.replace(/^https:\/\/github\.com\//, "")} <span aria-hidden="true">·</span> <code>{project.branch}</code></> :
       <>Uploaded folder <span aria-hidden="true">·</span> <code>runix deploy</code></>}</p>
     <div className="tabs">
-      <a className={!deploymentsPage && page !== "metrics" ? "current" : ""} href={projectLink + "/settings"}>Configuration</a>
+      {configurable && <a className={!deploymentsPage && page !== "metrics" ? "current" : ""} href={projectLink + "/settings"}>Configuration</a>}
       <a className={deploymentsPage ? "current" : ""} href={projectLink + "/deployments"}>Deployments</a>
       <a className={page === "metrics" ? "current" : ""} href={projectLink + "/metrics"}>Metrics</a>
     </div>
@@ -612,7 +659,7 @@ function Project({ project, page, detail, refreshProjects }) {
       {runtimeId === id ? <RuntimeLogs key={id} deploymentId={id} available={logStatus?.has_container} stack={logStatus?.stack} /> :
         <BuildLogs key={id} deploymentId={id} logs={logStatus} />}
     </> : deploymentsPage ? <ProjectDeployments project={project} history={history} rollback={rollback} busy={busy} /> :
-      <ProjectConfiguration project={project} section={detail || ""} />}
+      <ProjectConfiguration project={project} previews={previews} refreshProjects={refreshProjects} section={detail || ""} />}
   </>;
 }
 
@@ -734,23 +781,20 @@ function DeploymentFeed({ deployments, error, limit }) {
   return <div className="deploymentFeed">
     {[["Active", active], ["Recent", recent]].map(([label, items]) => items.length > 0 && (
       <section className="deploymentGroup" aria-label={label + " deployments"} key={label}>
-        <h3>{label}</h3>
+        {!limit && <h3>{label}</h3>}
         <div className="eventColumns"><span>Project</span><span>Source</span><span>Status</span><span>Created</span></div>
-        {items.slice(0, limit).map(deployment => <a key={deployment.id} className="deploymentEvent" href={deploymentLink(deployment)}>
-          <strong>{deployment.project_name}</strong>
-          <small className="eventSource"><code>{deployment.commit_sha ? deployment.commit_sha.slice(0, 7) : "Manual"}</code></small>
+        {items.slice(0, limit).map(deployment => <a key={deployment.id} className="deploymentEvent" href={deployment.role === "viewer" ? "#project/" + deployment.project_id + "/deployments" : deploymentLink(deployment)}>
+          <strong className="eventProject"><ProjectMark id={deployment.project_id} />{deployment.project_name}</strong>
+          <small className="eventSource"><GitCommitHorizontal /><code>{deployment.commit_sha ? deployment.commit_sha.slice(0, 7) : "Manual"}</code></small>
           <DeploymentStatus status={deployment.status} />
-          <time dateTime={deployment.created_at}>{new Date(deployment.created_at).toLocaleString()}</time>
+          <time dateTime={deployment.created_at} title={new Date(deployment.created_at).toLocaleString()}>{relativeTime(deployment.created_at)}</time>
         </a>)}
       </section>
     ))}
   </div>;
 }
 
-function Workspace({ projects, deploymentsOnly }) {
-  const [search, setSearch] = useState("");
-  const [filter, setFilter] = useState("all");
-  const [view, setView] = useState("grid");
+function Workspace({ projects, deploymentsOnly, canCreate, scope }) {
   const [deployments, setDeployments] = useState(null);
   const [error, setError] = useState("");
 
@@ -773,156 +817,20 @@ function Workspace({ projects, deploymentsOnly }) {
     return () => { current = false; clearTimeout(timer); };
   }, []);
 
+  const visible = deployments?.filter(d => scope === "all" || (scope === "personal" ? !d.team_id : scope === d.team_id));
   if (deploymentsOnly) {
     return <>
       <h1>Deployments</h1>
-      <DeploymentFeed deployments={deployments} error={error} />
+      <DeploymentFeed deployments={visible} error={error} />
     </>;
   }
 
-  const query = search.trim().toLowerCase();
-  const matches = projects.filter(project =>
-    (filter === "all" || (project.active_status ?? "inactive") === filter) &&
-    [project.name, project.slug, project.repo_url].some(value => value.toLowerCase().includes(query))
-  );
-  const liveCount = projects.filter(project => project.active_status === "live").length;
   return <>
-    <div className="projectTitle workspaceTitle"><h1>Dashboard</h1><a className="primary" href="#new">＋ New project</a></div>
-    <section className="projectCatalog" aria-labelledby="projects-heading">
-      <div className="sectionTitle">
-        <h2 id="projects-heading">Projects <span className="count">{projects.length}</span></h2>
-        <small>{liveCount} live</small>
-      </div>
-      <div className="projectToolbar">
-        <input aria-label="Search projects" type="search" placeholder="Search projects…" value={search} onChange={event => setSearch(event.target.value)} />
-        <select aria-label="Filter projects" value={filter} onChange={event => setFilter(event.target.value)}>
-          <option value="all">All projects</option>
-          <option value="live">Live apps</option>
-          <option value="sleeping">Sleeping apps</option>
-          <option value="inactive">No live app</option>
-        </select>
-        <div className="viewSwitch" role="group" aria-label="Project layout">
-          <button type="button" aria-pressed={view === "grid"} onClick={() => setView("grid")}>Grid</button>
-          <button type="button" aria-pressed={view === "list"} onClick={() => setView("list")}>List</button>
-        </div>
-      </div>
-        {/* Project card structure adapted from Coolify's dashboard.blade.php. */}
-        <div className={"grid " + (view === "list" ? "listView" : "")}>
-          {matches.map(project => {
-            const hostname = new URL(project.url).host;
-            const projectLink = "#project/" + project.id;
-            return <article className="tile" key={project.id}>
-              <a className="tileHead" href={projectLink}>
-                <span className="avatar" aria-hidden="true">{project.name.slice(0, 1).toUpperCase()}</span>
-                <div><strong>{project.name}</strong><small>{hostname}</small></div>
-              </a>
-              <small className="tileRepo" title={project.repo_url}>{project.compose_template || project.repo_url.replace(/^https:\/\/github\.com\//, "") || "Uploaded folder"}</small>
-              <div className="tileFoot">
-                <DeploymentStatus status={project.active_status ?? "inactive"} />
-                <a className="tileSettings" href={projectLink + "/settings"} aria-label={"Settings for " + project.name} title="Project settings">⚙</a>
-              </div>
-            </article>;
-          })}
-        </div>
-        {!matches.length && <p className="card empty">{projects.length ? "No projects match these filters." : "Add a project to connect your first repository."}</p>}
-    </section>
-    <section className="workspaceDeployments" aria-labelledby="deployments-heading">
-      <div className="sectionTitle"><h2 id="deployments-heading">Deployments</h2><a href="#deployments">View all →</a></div>
-      <DeploymentFeed deployments={deployments} error={error} limit={5} />
-    </section>
-  </>;
-}
-
-// Adapted from the Coolify navbar's global search and resource navigation.
-function Sidebar({ projects, project, route, page, detail }) {
-  const admin = useMe()?.admin;
-  const [search, setSearch] = useState("");
-  const dialog = useRef(null);
-  const input = useRef(null);
-  const projectLink = project ? "#project/" + project.id : "";
-  const creating = route === "new";
-
-  function openSearch() {
-    if (dialog.current.open) return;
-    setSearch("");
-    dialog.current.showModal();
-    input.current.focus();
-  }
-  useEffect(() => {
-    const shortcut = event => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        openSearch();
-      }
-    };
-    window.addEventListener("keydown", shortcut);
-    return () => window.removeEventListener("keydown", shortcut);
-  }, []);
-
-  const entries = [
-    ["#overview", "Dashboard"],
-    ["#deployments", "Deployments"],
-    ["#databases", "Databases"],
-    ...(admin ? [["#servers", "Servers"]] : []),
-    ["#settings", "Settings"],
-    ["#new", "New project"],
-    ...(project ? [
-      [projectLink + "/deployments", project.name + " / Deployments"],
-      ...configurationSections.map(([slug, label]) => [
-        projectLink + "/settings" + (slug ? "/" + slug : ""), project.name + " / " + label
-      ])
-    ] : []),
-    ...projects.map(item => ["#project/" + item.id, item.name])
-  ];
-  const results = entries.filter(([, label]) => label.toLowerCase().includes(search.trim().toLowerCase())).slice(0, 12);
-
-  return <aside>
-    <a className="brand" href="#overview"><span className="logo">R</span> Runix</a>
-    <div className="sidebarSearch">
-      <button className="quiet" type="button" onClick={openSearch}>Search <kbd>Ctrl/⌘ K</kbd></button>
-    </div>
-    {project ? <nav className="sideNavigation" aria-label="Project">
-      <a className="nav" href="#overview">← Dashboard</a>
-      <small className="group">{project.name}</small>
-      <a className={"nav " + (page !== "deployments" && page !== "metrics" && !detail ? "active" : "")} href={projectLink + "/settings"}>Configuration</a>
-      <a className={"nav " + (page === "deployments" ? "active" : "")} href={projectLink + "/deployments"}>Deployments</a>
-      <a className={"nav " + (page === "settings" && detail === "environment" ? "active" : "")} href={projectLink + "/settings/environment"}>Environment variables</a>
-    </nav> : <nav className="sideNavigation" aria-label="Workspace">
-      <a className={"nav " + (!creating && route !== "servers" && route !== "deployments" && route !== "settings" && !route.startsWith("database") ? "active" : "")} href="#overview">▦ <span>Dashboard</span></a>
-      <a className={"nav " + (route === "settings" ? "active" : "")} href="#settings">⚙ <span>Settings</span></a>
-      <a className={"nav " + (route === "deployments" ? "active" : "")} href="#deployments">↥ <span>Deployments</span></a>
-      <a className={"nav " + (route.startsWith("database") ? "active" : "")} href="#databases">⛁ <span>Databases</span></a>
-      {admin && <a className={"nav " + (route === "servers" ? "active" : "")} href="#servers">&#9638; <span>Servers</span></a>}
-      <a className={"nav " + (creating ? "active" : "")} href="#new">＋ <span>New project</span></a>
-      <small className="group">Projects</small>
-      {projects.map(item => <a key={item.id} className="nav" href={"#project/" + item.id}><i className="navDot" />{item.name}</a>)}
-    </nav>}
-    <dialog className="searchDialog" ref={dialog} aria-label="Search Runix">
-      <form onSubmit={event => {
-        event.preventDefault();
-        if (!results.length) return;
-        dialog.current.close();
-        location.hash = results[0][0];
-      }}>
-        <div className="searchBox">
-          <input ref={input} type="search" aria-label="Search Runix" placeholder="Find a project or page…" value={search} onChange={event => setSearch(event.target.value)} />
-          <button className="quiet" type="button" onClick={() => dialog.current.close()}>Close</button>
-        </div>
-        <div className="searchResults">
-          {results.length ? results.map(([href, label]) =>
-            <a href={href} key={href} className="nav" onClick={() => dialog.current.close()}>{label} <span aria-hidden="true">→</span></a>) :
-            <p className="empty">No matching pages.</p>}
-        </div>
-      </form>
-    </dialog>
-  </aside>;
-}
-
-function UserMenu() {
-  const user = useMe();
-  return <>
-    {user && <a className="userBadge" href="#settings" title="Account settings">{user.root ? "Server key" : user.name || user.email}</a>}
-    <button className="quiet" onClick={logout}>Log out</button>
+    <Catalog projects={projects} deployments={visible} canCreate={canCreate} Status={DeploymentStatus} />
+    {Boolean(visible?.length || error || projects.length) && <section className="workspaceDeployments" aria-labelledby="deployments-heading">
+      <div className="sectionTitle"><h2 id="deployments-heading">Recent deployments</h2><a href="#deployments">View all <ArrowRight /></a></div>
+      <DeploymentFeed deployments={visible} error={error} limit={5} />
+    </section>}
   </>;
 }
 
@@ -930,57 +838,52 @@ function Dashboard() {
   const [projects, setProjects] = useState(null);
   const [route, setRoute] = useState(location.hash.slice(1));
   const [error, setError] = useState("");
-  const [collapsed, setCollapsed] = useState(false);
-  const [theme, setTheme] = useState(() => localStorage.getItem("runix-theme") === "light" ? "light" : "dark");
+  const [teams, setTeams] = useState([]);
+  const [selected, setSelected] = useLocalStorage("runix-workspace", "all");
+  const loadRevision = useRef(0);
+  const scope = selected === "personal" || teams.some(t => t.id === selected) ? selected : "all";
+  const scoped = projects?.filter(p => scope === "all" || (scope === "personal" ? !p.team_id : scope === p.team_id));
+  const canCreate = manages(teams.find(t => t.id === scope)?.role ?? "owner");
+  function openTeam(id) { setSelected(id); location.hash = "overview"; }
+  const [theme, setTheme] = useLocalStorage("runix-theme", "dark", {
+    serializer: value => value, deserializer: value => value === "light" ? "light" : "dark"
+  });
   const nextTheme = theme === "dark" ? "light" : "dark";
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
-    document.querySelector('meta[name="theme-color"]').content = theme === "dark" ? "#141414" : "#ffffff";
-    localStorage.setItem("runix-theme", theme);
+    document.querySelector('meta[name="theme-color"]').content = theme === "dark" ? "#050505" : "#ffffff";
   }, [theme]);
 
   async function load() {
+    const revision = ++loadRevision.current;
     setError("");
-    try { setProjects(await api("/projects")); }
-    catch (err) { setError(err.message); }
+    try {
+      const [apps, groups] = await Promise.all([api("/projects"), api("/teams")]);
+      if (revision !== loadRevision.current) return;
+      setProjects(apps);
+      setTeams(groups);
+    } catch (err) { if (revision === loadRevision.current) setError(err.message); }
   }
-  useEffect(() => {
-    const navigate = () => setRoute(location.hash.slice(1));
-    window.addEventListener("hashchange", navigate);
-    return () => window.removeEventListener("hashchange", navigate);
-  }, []);
+  useEventListener("hashchange", () => setRoute(location.hash.slice(1)));
   useEffect(() => { load(); }, [route]);
-  const hasServerless = projects?.some(project => project.deployment_mode === "serverless");
-  useEffect(() => {
-    if (!hasServerless) return;
-    const timer = setInterval(load, 5000);
-    return () => clearInterval(timer);
-  }, [hasServerless]);
+  useInterval(load, 10000);
   const [, id, page, detail] = route.split("/");
-  const project = projects?.find(p => p.id === id);
+  const project = route.startsWith("project/") && projects?.find(p => p.id === id);
   const creating = route === "new";
   const deploymentsOnly = route === "deployments";
   const settings = route === "settings";
   const servers = useMe()?.admin && route === "servers";
   const databases = route === "databases";
   const databaseId = route.startsWith("database/") ? id : null;
-  const home = !creating && !project && !deploymentsOnly && !settings && !servers && !databases && !databaseId;
-  return <div className={"shell " + (collapsed ? "collapsed" : "")}>
-    <Sidebar projects={projects ?? []} project={project} route={route} page={page} detail={detail} />
-    <div className="content"><header>
-      <button aria-label="Toggle sidebar" aria-expanded={!collapsed} className="toggle" onClick={() => setCollapsed(!collapsed)}>◧</button>
-      <span className="divider">/</span><a href="#overview">Workspace</a>
-      {!home && <><span className="divider">/</span><span className="crumb">{project?.name || (servers ? "Servers" : settings ? "Settings" : deploymentsOnly ? "Deployments" : databases || databaseId ? "Databases" : "New project")}</span></>}
-      <button className="quiet themeToggle" type="button" aria-label={"Switch to " + nextTheme + " theme"} onClick={() => setTheme(nextTheme)}>
-        <span aria-hidden="true">{nextTheme === "light" ? "☀" : "☾"}</span>
-        {nextTheme === "light" ? "Light mode" : "Dark mode"}
-      </button>
-      <UserMenu />
-    </header>
+  return <>
+    <Navigation projects={projects ?? []} {...{ project, teams, scope, openTeam, route, nextTheme }}
+      changeTheme={() => setTheme(nextTheme)} sections={configurationSections} />
     <main><GithubReturn />{error && <p role="alert">{error} <button onClick={load}>Retry</button></p>}
-      {servers ? <Servers /> : databases ? <DatabaseList projects={projects ?? []} /> : databaseId ? <DatabaseDetail key={databaseId} id={databaseId} projects={projects ?? []} /> :
-        settings ? <><Account /><AdminSettings /><GithubSettings /><TunnelSettings /><FunnelSettings /><KeySettings /></> : creating ? <CreateProject onCancel={() => { location.hash = "overview"; }} onCreate={async p => {
+      {route === "teams" ? <Teams teams={teams} projects={projects ?? []} reload={load} scope={scope} openTeam={openTeam} /> :
+        servers ? <Servers /> : databases ? <DatabaseList projects={projects ?? []} /> : databaseId ? <DatabaseDetail key={databaseId} id={databaseId} projects={projects ?? []} /> :
+        settings ? <><Account /><AdminSettings /><GithubSettings /><TunnelSettings /><FunnelSettings /><KeySettings /></> : creating ? <CreateProject teams={teams} scope={scope} onCancel={() => { location.hash = "overview"; }} onCreate={async p => {
           await load();
+          setSelected(p.team_id ?? "personal");
           if (!p.compose_template) { location.hash = "project/" + p.id; return; }
           try {
             location.hash = deploymentLink(await api("/deployments", "POST", { projectId: p.id }));
@@ -989,8 +892,8 @@ function Dashboard() {
             setError("Project created. Click Deploy to retry. " + err.message);
           }
         }} /> :
-        project ? <Project key={project.id} project={project} page={page} detail={detail} refreshProjects={load} /> : projects ? <Workspace projects={projects} deploymentsOnly={deploymentsOnly} /> : !error && <p>Loading projects…</p>}
-    </main></div></div>;
+        project ? <Project key={project.id} project={project} previews={projects.filter(p => p.preview_parent_id === project.id)} page={page} detail={detail} refreshProjects={load} /> : projects ? <Workspace projects={scoped} {...{ deploymentsOnly, scope, canCreate }} /> : !error && <p>Loading projects…</p>}
+    </main></>;
 }
 
 createRoot(document.getElementById("root")).render(<AuthGate dashboard={Dashboard} />);

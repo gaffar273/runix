@@ -1,9 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { removeCompose, templates } from "@runix/shared/compose";
+import { registerTeams, teamAccess } from "./teams.js";
 import { registerServers } from "./servers.js";
 import { registerMetrics } from "./metrics.js";
 import { registerRuntimeLogs } from "./runtime-logs.js";
-import { canAccessProject, checkUserLimits, ownedBy, registerAuth, USER_LIMITS } from "./auth.js";
+import { canAccessProject, checkUserLimits, registerAuth, USER_LIMITS } from "./auth.js";
 import fastify, { type FastifyError } from "fastify";
 import path from "node:path";
 import { rm } from "node:fs/promises";
@@ -13,9 +14,10 @@ import { registerDomains } from "./domains.js";
 import { linkedVariable, registerDatabases, resumeDatabases } from "./databases.js";
 import { ensureTunnel, registerTunnel } from "./tunnel.js";
 import { reconcileFunnels, registerFunnels, startFunnels } from "./funnel.js";
+import { startPreviewJobs } from "./previews.js";
 import { registerGithub } from "./github.js";
 import { registerUploads, UPLOADS_ROOT } from "./uploads.js";
-import { activateDeployment, db, DeploymentError, GithubError, loadInstanceId, migrate, syncProxy, withServer } from "@runix/db";
+import { activateDeployment, db, DeploymentError, GithubError, githubRepo, loadInstanceId, migrate, syncProxy, withServer } from "@runix/db";
 import { createRedisClient, enqueueDeployment } from "@runix/queue";
 
 const serviceSchema = { type: "string", pattern: "^([a-zA-Z0-9][a-zA-Z0-9_.-]{0,62})?$" };
@@ -34,10 +36,11 @@ const app = fastify({ logger: { serializers: {
   req: req => ({ method: req.method, url: req.url?.split("?")[0] })
 } } });
 registerAuth(app);
+registerTeams(app);
 registerGithub(app, redis);
 registerRuntimeLogs(app);
 registerMetrics(app, redis);
-registerUploads(app, redis, (req, projectId) => canAccessProject(req.caller, projectId));
+registerUploads(app, redis, (req, projectId) => canAccessProject(req.caller, projectId, "developer"));
 registerDomains(app, redis);
 registerTunnel(app);
 registerFunnels(app, redis);
@@ -76,22 +79,32 @@ app.post<{ Params: { id: string }; Body: { deploymentId: string } }>("/projects/
 app.get("/compose-templates", async () => templates);
 
 app.get("/projects", async (req) => {
-  const params: unknown[] = [];
+  const params = [req.caller.id, req.caller.root];
   const result = await db.query(
-    `SELECT p.id, p.name, p.slug, p.branch, p.repo_url, p.deployment_mode, p.compose_template, p.active_deployment_id,
-            p.server_id, s.name AS server_name, s.domain, s.https, s.http_port, d.status AS active_status
+    `SELECT p.id, p.name, p.slug, p.team_id, t.name AS team_name, COALESCE(a.role, 'owner') AS role,
+            ($2 OR p.user_id=$1) AS is_creator, p.branch, p.preview_parent_id, p.preview_number, p.previews_enabled, p.repo_url, p.deployment_mode, p.compose_template, p.active_deployment_id,
+            p.server_id, s.name AS server_name, s.domain, s.https, s.http_port, d.status AS active_status, d.created_at AS active_since, d.commit_sha AS active_commit
      FROM projects p LEFT JOIN servers s ON s.id=p.server_id LEFT JOIN deployments d ON d.id = p.active_deployment_id
-     WHERE ${ownedBy(req.caller, "p", params)} ORDER BY p.created_at DESC`, params
+     LEFT JOIN teams t ON t.id=p.team_id
+     LEFT JOIN project_access a ON a.project_id=p.id AND a.user_id=$1
+     WHERE ($2 OR a.role IS NOT NULL) ORDER BY p.created_at DESC`, params
   );
-  return result.rows.map(project => ({ ...project, url: projectUrl(project.slug, project) }));
+  return result.rows.map(project => {
+    const repo = githubRepo(project.repo_url);
+    if (project.role === "viewer" || project.role === "developer") {
+      project.repo_url = repo ? "https://github.com/" + repo : project.repo_url ? "Git repository" : "";
+    }
+    return { ...project, url: projectUrl(project.slug, project) };
+  });
 });
 
 app.get("/deployments", async (req) => {
-  const params: unknown[] = [];
+  const params = [req.caller.id, req.caller.root];
   const result = await db.query(
-    `SELECT d.id, d.project_id, d.status, d.commit_sha, d.created_at, p.name AS project_name
+    `SELECT d.id, d.project_id, d.status, d.commit_sha, d.created_at, p.name AS project_name, p.team_id, COALESCE(a.role, 'owner') AS role
      FROM deployments d JOIN projects p ON p.id = d.project_id
-     WHERE ${ownedBy(req.caller, "p", params)}
+     LEFT JOIN project_access a ON a.project_id=p.id AND a.user_id=$1
+     WHERE ($2 OR a.role IS NOT NULL)
      ORDER BY d.created_at DESC, d.id DESC LIMIT 50`, params
   );
   return result.rows;
@@ -99,7 +112,7 @@ app.get("/deployments", async (req) => {
 
 app.get<{ Params: { id: string } }>("/projects/:id/config", { schema: { params: uuidParams } }, async (req, reply) => {
   const result = await db.query(
-    `SELECT env_vars, compose_service, compose_auto_port, container_port, health_check_path, idle_timeout_sec, memory_limit_mb, cpu_limit, pids_limit,
+    `SELECT previews_enabled, env_vars, compose_service, compose_auto_port, container_port, health_check_path, idle_timeout_sec, memory_limit_mb, cpu_limit, pids_limit,
             install_command, build_command, start_command, build_info
      FROM projects WHERE id = $1`, [req.params.id]);
   reply.header("Cache-Control", "no-store");
@@ -110,11 +123,12 @@ app.get<{ Params: { id: string } }>("/projects/:id/deployments", async (req) => 
   const result = await db.query(
     `SELECT d.id, d.status, d.commit_sha, d.created_at, d.started_at, d.finished_at, d.error_message,
             d.id = p.active_deployment_id AS active,
-            d.id IS DISTINCT FROM p.active_deployment_id AND d.status IN ('live', 'sleeping') AND
+            p.preview_number IS NULL AND d.id IS DISTINCT FROM p.active_deployment_id AND d.status IN ('live', 'sleeping') AND
               CASE WHEN p.deployment_mode = 'static' AND p.server_id IS NULL THEN d.static_dir IS NOT NULL ELSE d.image_tag IS NOT NULL END AS can_rollback
      FROM deployments d JOIN projects p ON p.id = d.project_id
      WHERE project_id = $1 ORDER BY d.created_at DESC LIMIT 50`, [req.params.id]
   );
+  if (req.projectRole === "viewer") return result.rows.map(row => ({ ...row, error_message: null, can_rollback: false }));
   return result.rows;
 });
 
@@ -136,13 +150,15 @@ app.post("/projects", { schema: { body: {
     ...resourceSchema,
     idleTimeoutSec: idleTimeoutSchema,
     serverId: { type: "string", format: "uuid" },
+    teamId: { type: "string", format: "uuid" },
     deploymentMode: { enum: ["static", "server", "serverless", "compose"] },
     composeTemplate: { enum: templates.map(t => t.id) },
     composeService: serviceSchema,
     containerPort: { type: "integer", minimum: 1, maximum: 65535 }
   }
 } } }, async (req, res) => {
-  const { name, slug, serverId, repoUrl, branch, deploymentMode, idleTimeoutSec, composeTemplate, composeService, containerPort } = req.body as any;
+  const { name, slug, teamId, serverId, repoUrl, branch, deploymentMode, idleTimeoutSec, composeTemplate, composeService, containerPort } = req.body as any;
+  if (teamId && !await teamAccess(req.caller, teamId, "admin", res)) return;
   const template = templates.find(t => t.id === composeTemplate);
   const compose = deploymentMode === "compose";
   if (!compose && (composeTemplate || composeService)) return res.code(400).send({ error: "Choose Docker Compose mode" });
@@ -166,12 +182,12 @@ app.post("/projects", { schema: { body: {
 
   const result = await db.query(
     `INSERT INTO projects (name, slug, repo_url, branch, deployment_mode, idle_timeout_sec, memory_limit_mb, cpu_limit, pids_limit, user_id, server_id,
-       compose_service, compose_template, compose_secret, container_port, compose_auto_port)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+       compose_service, compose_template, compose_secret, container_port, compose_auto_port, team_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
      ON CONFLICT (slug) DO NOTHING RETURNING *`,
     [name, slug, (repoUrl ?? "").trim(), branch ?? "main", deploymentMode ?? "server", idleTimeoutSec ?? 300, memoryLimitMb, cpuLimit, pidsLimit,
       req.caller.id, serverId, template?.service ?? (composeService || null), template?.id, template && randomBytes(48).toString("hex"),
-      template?.port ?? containerPort ?? 3000, compose && !template && !containerPort]
+      template?.port ?? containerPort ?? 3000, compose && !template && !containerPort, teamId]
   );
 
   if (!result.rows[0]) return res.code(409).send({ error: "Slug already in use" });
@@ -181,7 +197,7 @@ app.post("/projects", { schema: { body: {
 
 app.patch<{
   Params: { id: string };
-  Body: { memoryLimitMb?: number; cpuLimit?: number; pidsLimit?: number; idleTimeoutSec?: number; containerPort?: number | null; composeService?: string;
+  Body: { previewsEnabled?: boolean; memoryLimitMb?: number; cpuLimit?: number; pidsLimit?: number; idleTimeoutSec?: number; containerPort?: number | null; composeService?: string;
     envVars?: Record<string, string>; healthCheckPath?: string | null;
     installCommand?: string; buildCommand?: string; startCommand?: string };
 }>("/projects/:id/config", {
@@ -190,6 +206,7 @@ app.patch<{
       type: "object",
       properties: {
         ...resourceSchema,
+        previewsEnabled: { type: "boolean" },
         idleTimeoutSec: idleTimeoutSchema,
         composeService: serviceSchema,
         containerPort: { type: "integer", minimum: 1, maximum: 65535, nullable: true },
@@ -219,14 +236,19 @@ app.patch<{
     if (project?.compose_template) return reply.code(400).send({ error: "Templates define their own service and port" });
     if (composeService !== undefined && project?.deployment_mode !== "compose") return reply.code(400).send({ error: "Choose Docker Compose mode" });
   }
+  if (req.body.previewsEnabled) {
+    const { rows: [project] } = await db.query("SELECT repo_url FROM projects WHERE id=$1", [id]);
+    if (!project || !githubRepo(project.repo_url)) return reply.code(400).send({ error: "Previews require a GitHub repository" });
+  }
   if (envVars) {
     const linked = await linkedVariable(id, Object.keys(envVars));
     if (linked) return reply.code(409).send({ error: linked });
   }
 
   const res = await db.query(
-    `UPDATE projects
+    `WITH changed AS (UPDATE projects
      SET
+       previews_enabled = COALESCE($14, previews_enabled),
        container_port = COALESCE($1, container_port),
        compose_service = CASE WHEN $12::text IS NULL THEN compose_service ELSE NULLIF($12, '') END,
        compose_auto_port = CASE WHEN deployment_mode = 'compose' AND $13 THEN $1 IS NULL ELSE compose_auto_port END,
@@ -239,10 +261,12 @@ app.patch<{
        build_command = CASE WHEN $10::text IS NULL THEN build_command ELSE NULLIF(btrim($10), '') END,
        start_command = CASE WHEN $11::text IS NULL THEN start_command ELSE NULLIF(btrim($11), '') END
      WHERE id = $3
-     RETURNING id, slug, compose_service, compose_auto_port, container_port, health_check_path, env_vars, idle_timeout_sec, memory_limit_mb, cpu_limit, pids_limit,
-               install_command, build_command, start_command`,
+     RETURNING id, slug, previews_enabled, compose_service, compose_auto_port, container_port, health_check_path, env_vars, idle_timeout_sec, memory_limit_mb, cpu_limit, pids_limit,
+               install_command, build_command, start_command),
+     disabled AS (DELETE FROM preview_pulls WHERE project_id IN (SELECT id FROM changed WHERE NOT previews_enabled))
+     SELECT * FROM changed`,
     [containerPort ?? null, envVars ? JSON.stringify(envVars) : null, id, idleTimeoutSec ?? null, memoryLimitMb, cpuLimit, pidsLimit,
-      healthCheckPath ?? null, installCommand ?? null, buildCommand ?? null, startCommand ?? null, composeService, containerPort !== undefined]
+      healthCheckPath ?? null, installCommand ?? null, buildCommand ?? null, startCommand ?? null, composeService, containerPort !== undefined, req.body.previewsEnabled]
   );
 
   if (!res.rows[0]) {
@@ -254,7 +278,7 @@ app.patch<{
 app.post<{ Body: { projectId: string } }>("/deployments", { schema: { body: {
   type: "object", required: ["projectId"], properties: { projectId: { type: "string", format: "uuid" } }
 } } }, async (req, res) => {
-  if (!await canAccessProject(req.caller, req.body.projectId)) return res.code(404).send({ error: "Project not found" });
+  if (!await canAccessProject(req.caller, req.body.projectId, "developer")) return res.code(404).send({ error: "Project not found" });
   const result = await db.query(
     // A project without a repository rebuilds the folder it was last deployed from.
     `INSERT INTO deployments (project_id, source_archive)
@@ -289,30 +313,53 @@ app.post<{ Params: { id: string } }>("/deployments/:id/cancel", { schema: { para
 });
 
 app.delete<{ Params: { id: string } }>("/projects/:id", { schema: { params: uuidParams } }, async (req, reply) => {
-  const { rows: [target] } = await db.query("SELECT server_id FROM projects WHERE id=$1", [req.params.id]);
+  if (!await deleteProject(req.params.id)) return reply.code(404).send({ error: "Project not found" });
+  return reply.code(204).send();
+});
+
+async function deleteProject(id: string, retiringPreview = false) {
+  const { rows: [target] } = await db.query("SELECT server_id FROM projects WHERE id=$1", [id]);
   return withServer(target?.server_id, async () => {
     const client = await db.connect();
     let removed;
     try {
       await client.query("BEGIN");
-      const { rows: [project] } = await client.query("SELECT slug, deployment_mode FROM projects WHERE id = $1 FOR UPDATE", [req.params.id]);
-      if (!project) {
+      const { rows: [project] } = await client.query("SELECT slug, deployment_mode, preview_number, preview_parent_id FROM projects WHERE id = $1 FOR UPDATE", [id]);
+      // A reopen can win the race between the cleanup scan and this row lock.
+      const stillOpen = retiringPreview && project?.preview_number && (await client.query(
+        "SELECT 1 FROM preview_pulls WHERE project_id=$1 AND number=$2 AND NOT closed",
+        [project.preview_parent_id, project.preview_number])).rowCount;
+      if (!project || (retiringPreview && (!project.preview_number || stillOpen))) {
         await client.query("ROLLBACK");
-        return reply.code(404).send({ error: "Project not found" });
+        return false;
+      }
+      if (retiringPreview) {
+        // Also stop builds when the parent was deleted or previews were disabled.
+        await client.query(
+          `UPDATE deployments SET status='cancelled', error_message='Preview removed',
+             finished_at=CASE WHEN status='queued' THEN NOW() END
+           WHERE project_id=$1 AND status IN ('queued','building')`, [id]);
+        const running = await client.query(
+          `SELECT 1 FROM deployments WHERE project_id=$1 AND status='cancelled'
+             AND finished_at IS NULL AND updated_at > NOW()-interval '2 minutes'`, [id]);
+        if (running.rowCount) {
+          await client.query("COMMIT");
+          return false;
+        }
       }
       if (project.deployment_mode === "compose") {
-        const { rows: [lock] } = await client.query("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS held", [req.params.id]);
+        const { rows: [lock] } = await client.query("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS held", [id]);
         if (!lock.held) throw new DeploymentError(409, "Wait for the Compose deployment to finish or cancel it before deleting.");
-        await removeCompose(req.params.id);
+        await removeCompose(id);
       }
       const artifacts = await client.query(
-        "SELECT container_name, image_tag FROM deployments WHERE project_id = $1", [req.params.id]);
+        "SELECT container_name, image_tag FROM deployments WHERE project_id = $1", [id]);
       const domains = await client.query(
         "SELECT hostname FROM domains WHERE project_id = $1 UNION SELECT hostname FROM funnels WHERE project_id = $1 AND hostname IS NOT NULL",
-        [req.params.id]);
+        [id]);
       // Running builds notice the missing project when they try to go live and clean up after themselves.
-      await client.query("UPDATE projects SET active_deployment_id = NULL WHERE id = $1", [req.params.id]);
-      await client.query("DELETE FROM projects WHERE id = $1", [req.params.id]);
+      await client.query("UPDATE projects SET active_deployment_id = NULL WHERE id = $1", [id]);
+      await client.query("DELETE FROM projects WHERE id = $1", [id]);
       if (target?.server_id) await syncProxy(client);
       await client.query("COMMIT");
       removed = { slug: project.slug as string, artifacts: artifacts.rows,
@@ -333,12 +380,12 @@ app.delete<{ Params: { id: string } }>("/projects/:id", { schema: { params: uuid
     const staticRoot = path.resolve("data", "static");
     const staticDir = path.resolve(staticRoot, removed.slug);
     if (path.dirname(staticDir) === staticRoot) await rm(staticDir, { recursive: true, force: true }).catch(() => {});
-    await rm(path.join(UPLOADS_ROOT, req.params.id), { recursive: true, force: true }).catch(() => {});
+    await rm(path.join(UPLOADS_ROOT, id), { recursive: true, force: true }).catch(() => {});
     // Its Funnel node (if any) leaves the tailnet; the row went with the project.
     reconcileFunnels(redis).catch(() => {});
-    return reply.code(204).send();
+    return true;
   });
-});
+}
 
 app.get<{ Params: { id: string } }>("/deployments/:id", { schema: { params: uuidParams } }, async (req, reply) => {
   const { id } = req.params;
@@ -352,6 +399,7 @@ app.get<{ Params: { id: string } }>("/deployments/:id", { schema: { params: uuid
   if (!res.rows[0]) {
     return reply.code(404).send({ error: "Deployment not found" });
   }
+  if (req.projectRole === "viewer") return { ...res.rows[0], error_message: null, container_name: null, port: null };
   return res.rows[0];
 });
 
@@ -378,6 +426,7 @@ async function start() {
   await redis.connect();
   ensureTunnel().catch(error => app.log.error(error, "Could not start the tunnel connector"));
   startFunnels(redis);
+  startPreviewJobs(id => deleteProject(id, true), app.log);
   resumeDatabases(message => app.log.info(message)).catch(error => app.log.error(error, "Could not resume database provisioning"));
   // Loopback behind Caddy on a host install; API_HOST=0.0.0.0 when Caddy runs in another container.
   await app.listen({ port: Number(process.env.API_PORT) || 4000, host: process.env.API_HOST || "127.0.0.1" });
