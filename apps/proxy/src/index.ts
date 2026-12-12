@@ -277,6 +277,14 @@ async function startProxy() {
   }
 
   const server = http.createServer(async (req, res) => {
+    // A reserved host lets the installer verify both direct and Caddy-routed traffic
+    // without claiming a path on any customer site.
+    if (req.headers.host === "runix-probe.invalid" && req.url === "/ready") {
+      res.setHeader("X-Runix-Listener", process.env.RUNIX_STANDBY === "1" ? "standby" : "primary");
+      res.writeHead(redis.isReady ? 200 : 503);
+      res.end();
+      return;
+    }
     const started = performance.now();
     let answer: HostAnswer;
     try {
@@ -429,7 +437,10 @@ async function startProxy() {
   server.requestTimeout = 0;
   server.keepAliveTimeout = 65_000;
 
-  server.listen(PROXY_PORT, PROXY_HOST, () => {
+  const listener = process.env.LISTEN_PID === String(process.pid) && process.env.LISTEN_FDS === "1"
+    ? { fd: 3 }
+    : { port: PROXY_PORT, host: PROXY_HOST };
+  server.listen(listener, () => {
     console.log(`Runix Proxy listening for *.${baseDomain} and custom domains on port ${PROXY_PORT}`);
   });
 

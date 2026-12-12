@@ -1,0 +1,17 @@
+[Unit]
+Description=Runix temporary %i listener during updates
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+User=runix
+WorkingDirectory=/srv/runix
+EnvironmentFile=/srv/runix/.env
+ExecStart=/usr/bin/env RUNIX_STANDBY=1 API_HOST=127.0.0.1 API_PORT=14000 PROXY_HOST=127.0.0.1 PROXY_PORT=18080 /usr/bin/node --import tsx apps/%i/src/index.ts
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=120
+LimitNOFILE=65536
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
