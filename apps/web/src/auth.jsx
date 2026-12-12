@@ -1,5 +1,7 @@
 import React, { useEffect, useState, useSyncExternalStore } from "react";
 
+import { Mark, StackArt } from "./brand.jsx";
+
 const storageKey = "runix-api-key";
 const readKey = () => localStorage.getItem(storageKey);
 
@@ -82,13 +84,16 @@ function AuthForm({ mode, config, onMode }) {
     finally { setBusy(false); }
   }
   const titles = { login: "Sign in to Runix", signup: "Create your Runix account", setup: "Set up Runix", key: "Sign in with an API key" };
-  return <main className="login"><h1>{titles[mode]}</h1>
-    {setup && <p className="empty">Create the admin account for this server. You need the setup key: <code>RUNIX_API_KEY</code> in
-      the server's <code>.env</code>, also shown in <code>/root/runix-credentials.txt</code>.</p>}
+  return <main className="login">
+    <div className="authPanel">
+    <div className="wordmark"><Mark />Runix</div>
+    <StackArt />
+    <h1>{titles[mode]}</h1>
+    {setup && <p className="empty">Create the first administrator account. Use the setup key printed during installation. For Docker Compose, run <code>docker compose logs init</code> in the Runix folder.</p>}
     <form className="card editor" onSubmit={submit} key={mode}>
       {mode === "key" ? <label>API key<input autoFocus required type="password" name="token" autoComplete="current-password" /></label> : <>
         {mode !== "login" && <label>Name<input name="name" autoComplete="name" maxLength={120} placeholder="Ada Lovelace" /></label>}
-        <label>Email<input autoFocus required type="email" name="email" autoComplete="email" maxLength={254} /></label>
+        <label>Email<input autoFocus required placeholder="you@example.com" type="email" name="email" autoComplete="email" maxLength={254} /></label>
         <label>Password<input required type="password" name="password" minLength={8} maxLength={200}
           autoComplete={mode === "login" ? "current-password" : "new-password"} /></label>
         {mode !== "login" && <label>Confirm password<input required type="password" name="confirm" minLength={8} maxLength={200} autoComplete="new-password" /></label>}
@@ -102,6 +107,7 @@ function AuthForm({ mode, config, onMode }) {
       {mode === "login" && config?.signupOpen && <button className="linkButton" type="button" onClick={() => onMode("signup")}>Create an account</button>}
       {mode !== "key" && <button className="linkButton" type="button" onClick={() => onMode("key")}>Use an API key</button>}
     </p>}
+    </div>
   </main>;
 }
 
