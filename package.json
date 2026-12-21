@@ -2,6 +2,7 @@
   "name": "runix",
   "version": "0.0.0",
   "private": true,
+  "license": "SEE LICENSE IN LICENSE",
   "scripts": {
     "build": "tsc -p tsconfig.json && npm run build --workspace @runix/cli && npm run build:web",
     "dev:cli": "npm run dev --workspace @runix/cli --",

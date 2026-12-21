@@ -1,0 +1,104 @@
+Runix Source-Available Educational License
+Version 1.0
+
+Copyright (c) 2026 Abdul Gaffar Sk. All rights reserved.
+
+The source code of Runix (the "Software") is published so that anyone can
+read it and learn from it. Publishing the source code does not make the
+Software free to modify or to use commercially. Your use of the Software is
+governed by the terms below.
+
+1. Definitions
+
+   "Licensor" means the copyright holder named above.
+
+   "You" means the person or organization using the Software.
+
+   "Educational Use" means personal study, teaching, academic coursework,
+   and non-commercial research, where nobody receives money or any other
+   commercial advantage from the use.
+
+   "Commercial Use" means any use that is intended for, or directed toward,
+   commercial advantage or monetary compensation. This includes using the
+   Software inside a business, offering it as a hosted or managed service,
+   using it to provide paid services to clients, selling it, renting it,
+   bundling it with a paid product, and using it to generate revenue in any
+   other way.
+
+2. What you may do
+
+   Subject to the conditions in this license, the Licensor grants you a
+   personal, worldwide, non-exclusive, non-transferable, royalty-free
+   permission to:
+
+   a. view, read and study the source code;
+   b. download, install and run unmodified copies of the Software for
+      Educational Use; and
+   c. share unmodified copies of the Software with others, free of charge,
+      for Educational Use, as long as this license file and all copyright
+      notices are included unchanged.
+
+3. What you may not do
+
+   Unless you have prior written permission from the Licensor, you may not:
+
+   a. modify, adapt, translate, or create derivative works of the Software,
+      in whole or in part;
+   b. distribute, publish, or share any modified version of the Software;
+   c. use the Software, or any part of it, for Commercial Use;
+   d. sell, resell, rent, lease, sublicense, or charge any fee for the
+      Software or for access to it;
+   e. remove, alter, or hide this license, any copyright notice, or any
+      attribution in the Software; or
+   f. use the name "Runix" or the Licensor's name to endorse or promote any
+      product or service.
+
+4. Contributions
+
+   As a narrow exception to section 3(a), you may copy the repository on a
+   code hosting platform and make changes solely to propose them to the
+   official Runix repository (for example, through a pull request). You may
+   not use, distribute, or deploy those changes for any other purpose. By
+   submitting a contribution, you agree that the Licensor may use, modify,
+   and license it under any terms, including this license.
+
+5. Permission for commercial use or modification
+
+   If you want to use the Software commercially, modify it, or do anything
+   else not allowed by this license, you must first obtain written
+   permission from the Licensor. Contact the Licensor through the official
+   Runix repository to request permission. Any permission granted is valid
+   only on the terms stated in that written permission.
+
+6. Third-party components
+
+   Some parts of the Software are adapted from or include third-party
+   projects, such as Coolify (Apache License 2.0; see
+   apps/web/public/LICENSE.coolify and apps/web/public/NOTICE.coolify).
+   Those parts remain under their own licenses, and nothing in this license
+   limits the rights those licenses give you to the original third-party
+   code.
+
+7. Termination
+
+   Your permission under this license ends automatically if you break any
+   of its terms. When it ends, you must stop using the Software and delete
+   all copies in your possession.
+
+8. No warranty
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+   OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+
+9. Limitation of liability
+
+   IN NO EVENT SHALL THE LICENSOR BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+   FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+   DEALINGS IN THE SOFTWARE.
+
+10. Reservation of rights
+
+   All rights not expressly granted in this license are reserved by the
+   Licensor.

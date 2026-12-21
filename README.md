@@ -26,3 +26,7 @@ For the changes in this checkout, add `-Build` on Windows or `--build` on Linux 
 [Compose settings and updates](docs/compose.md) · [Concepts](docs/concepts.md) · [Architecture](docs/architecture.md) · [Troubleshooting](docs/troubleshooting.md) · [Custom domains](docs/domains.md) · [Accounts and teams](docs/accounts.md) · [Databases and backups](docs/databases.md)
 
 [Local development](docs/development.md) · [Linux and WSL host installs](docs/host-install.md) · [CI/CD](infra/cicd.md)
+
+## License
+
+Runix is source-available under the [Runix Source-Available Educational License](LICENSE). You may read, study and run unmodified copies for education. You may not modify, sell or use it commercially without written permission from the author. Portions adapted from Coolify stay under the Apache License 2.0.
