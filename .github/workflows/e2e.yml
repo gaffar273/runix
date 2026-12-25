@@ -121,14 +121,27 @@ jobs:
           export RUNIX_TEST_ARCH=$(node -p process.arch)
           node .github/e2e/compose.mjs
 
-      - name: S3 storage (SeaweedFS, which checks SigV4 signatures) on the apps network
+      - name: Builds had limits, stored secrets are encrypted, apps are off the shared network
+        if: env.RUNIX_VERSION == 'source'
+        run: |
+          docker inspect -f '{{.HostConfig.Memory}} {{.HostConfig.CpuQuota}}' buildx_buildkit_runix-railpack0 | tee /dev/stderr | grep -qv '^0 \| 0$'
+          docker compose logs worker | grep -q 'secrets are stored in the database as plain text' && exit 1
+          for i in $(seq 1 40); do
+            docker compose exec -T postgres psql -U runix -Atc "SELECT 1 FROM settings WHERE key = 'encryption'" | grep -q 1 && break
+            sleep 2
+          done
+          docker compose exec -T postgres psql -U runix -Atc "SELECT value->>'check' FROM settings WHERE key = 'encryption'" | grep -q '^enc:v1:'
+          docker ps -q --filter label=runix.managed=true | xargs -r docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}' | tee /dev/stderr | grep -qv '^runix-apps-' && exit 1
+          true
+
+      - name: S3 storage (SeaweedFS, which checks SigV4 signatures) on Runix's internal network
         run: |
           mkdir -p "$RUNNER_TEMP/s3"
           cat > "$RUNNER_TEMP/s3/s3.json" <<'JSON'
           {"identities": [{"name": "e2e", "actions": ["Admin", "Read", "Write", "List", "Tagging"],
             "credentials": [{"accessKey": "e2eaccess", "secretKey": "e2esecret-0123456789"}]}]}
           JSON
-          docker run -d --name runix-e2e-s3 --network runix-apps -v "$RUNNER_TEMP/s3:/etc/e2e:ro" \
+          docker run -d --name runix-e2e-s3 --network runix_internal -v "$RUNNER_TEMP/s3:/etc/e2e:ro" \
             chrislusf/seaweedfs:latest server -dir=/data -s3 -s3.port=8333 -s3.config=/etc/e2e/s3.json
           for i in $(seq 1 40); do
             ./.github/e2e/aws.sh s3api create-bucket --bucket runix-e2e && break

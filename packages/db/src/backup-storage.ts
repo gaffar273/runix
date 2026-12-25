@@ -2,13 +2,16 @@ import path from "node:path";
 import { createReadStream } from "node:fs";
 import { copyFile, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import type { Readable } from "node:stream";
+import { unseal } from "./secrets.js";
 import { deleteObject, getObject, putObject, type S3Config } from "@runix/shared/s3";
 
 /** Where database backups are kept: a folder on this server, or S3-compatible storage. */
 export type Destination = {
   id: string; kind: "local" | "s3"; path: string | null;
   endpoint: string | null; region: string | null; bucket: string | null; prefix: string;
-  access_key_id: string | null; secret_access_key: string | null; force_path_style: boolean;
+  access_key_id: string | null; force_path_style: boolean;
+  /** As stored, so perhaps encrypted. */
+  secret_access_key: string | null;
 };
 
 /** The default local folder, relative to the Runix checkout (the data volume in Docker Compose). */
@@ -19,7 +22,7 @@ const localRoot = (destination: Destination) => path.resolve(destination.path ||
 function s3Config(destination: Destination): S3Config {
   return {
     endpoint: destination.endpoint!, region: destination.region || "us-east-1", bucket: destination.bucket!,
-    accessKeyId: destination.access_key_id!, secretAccessKey: destination.secret_access_key!,
+    accessKeyId: destination.access_key_id!, secretAccessKey: unseal(destination.secret_access_key!),
     forcePathStyle: destination.force_path_style,
   };
 }

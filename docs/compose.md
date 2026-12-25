@@ -49,6 +49,8 @@ Dashboard changes persist in the `network_settings` volume and take precedence o
 
 The launchers ignore the development `.env` and matching shell overrides. To pin a published image, set `RUNIX_VERSION` to its tag in `runix.env`. Set any previous custom image or janitor settings there before updating. Keep tokens and app credentials out of this file.
 
+`RUNIX_BUILD_CONCURRENCY`, `RUNIX_BUILD_CPUS` and `RUNIX_BUILD_MEMORY_MB` in the same file set [how much of the machine builds may use](deploy/builds.md).
+
 For direct Docker commands include the file explicitly. Shell variables still take precedence with raw Compose commands.
 
 ```sh
@@ -82,7 +84,10 @@ Compose keeps generated credentials in the `secrets` volume and Runix metadata i
 
 ```sh
 docker compose --env-file runix.env exec -T postgres pg_dump -U runix -Fc runix > "runix-$(date +%F).dump"
+docker compose --env-file runix.env exec -T api cat /secrets/secret-key > runix-secret-key
 ```
+
+The second file is the key that [encrypts the secrets](architecture.md#secrets) in the dump. You need both to restore. Store them apart from each other: together they reveal every credential. To put the key back, write it to `/secrets/secret-key` in the `secrets` volume. On a host install the key is `RUNIX_SECRET_KEY` in `/srv/runix/.env`.
 
 Keep an off-machine copy along with `runix.env` and backups of the secrets, network_settings, data (uploads, static sites, local backups), app volumes and any [managed databases](databases.md). Deleting Compose volumes destroys persistent state.
 

@@ -61,6 +61,7 @@ test("Compose reads only project variables and does not grant host access", asyn
   assert.deepEqual(web.environment, { MESSAGE: "hello", PORT: "8081", OTHER: "fallback" });
   assert.deepEqual(cache.environment, {});
   assert.equal(cache.ports, undefined);
+  assert.deepEqual([web, cache].map(service => [service.labels["runix.managed"], service.labels["runix.port"]]), [["false", "8081"], ["false", undefined]]);
   assert.equal(cache.mem_limit, "256m");
   assert.equal(cache.cpus, 0.5);
   assert.equal(cache.pids_limit, 64);

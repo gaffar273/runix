@@ -3,11 +3,15 @@ import { promisify } from "node:util";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { db } from "@runix/db";
 import { localSetup, localDashboard } from "./local.js";
+import { Attempts, visitorKey } from "./throttle.js";
 
 const scrypt = promisify(scryptCallback) as (password: string, salt: Buffer, length: number) => Promise<Buffer>;
 const digest = (key: string) => createHash("sha256").update(key).digest();
-const metadata = "id, name, prefix, created_at, last_used_at";
+const metadata = "id, name, prefix, kind, created_at, last_used_at, expires_at";
 const SESSION_DAYS = 30;
+// A CLI login ends after this long without use.
+const CLI_DAYS = 90;
+const RESET_HOURS = 24;
 /** Limits for accounts that are not admins: a shared server must not be taken over by one user. */
 export const USER_LIMITS = {
   projects: Number(process.env.RUNIX_USER_MAX_PROJECTS) || 10,
@@ -37,13 +41,31 @@ async function checkPassword(password: string, stored: string) {
   return timingSafeEqual(expected, await scrypt(password, Buffer.from(salt, "base64"), expected.length));
 }
 
-async function issueToken(userId: string, kind: "session" | "key", name: string) {
+// An unknown email costs the same work as a known one, so timing does not tell them apart.
+const decoy = hashPassword(randomBytes(32).toString("base64"));
+
+type Client = { client?: string; clientName?: string };
+/** Signs an account in: a dashboard session, or a CLI login that stays valid while it is used. */
+async function signIn(userId: string, { client, clientName }: Client) {
+  const cli = client === "cli";
   const key = "runix_" + randomBytes(32).toString("base64url");
+  await db.query("DELETE FROM api_keys WHERE expires_at < NOW()");
   await db.query(
     `INSERT INTO api_keys (name, key_hash, prefix, user_id, kind, expires_at)
-     VALUES ($1, $2, $3, $4, $5, CASE WHEN $5 = 'session' THEN NOW() + make_interval(days => $6) END)`,
-    [name, digest(key).toString("hex"), key.slice(0, 14), userId, kind, SESSION_DAYS]);
+     VALUES ($1, $2, $3, $4, $5, NOW() + make_interval(days => $6))`,
+    [clientName || (cli ? "CLI" : "Dashboard"), digest(key).toString("hex"), key.slice(0, 14), userId,
+      cli ? "cli" : "session", cli ? CLI_DAYS : SESSION_DAYS]);
   return key;
+}
+
+const bearer = (req: FastifyRequest) => /^Bearer ([^\s]+)$/i.exec(req.headers.authorization ?? "")?.[1];
+
+/** A new password signs out the dashboard and CLI everywhere else. API keys stay until revoked. */
+async function setPassword(client: Pick<typeof db, "query">, userId: string, password: string, keep = "") {
+  await client.query("UPDATE users SET password_hash = $1 WHERE id = $2", [await hashPassword(password), userId]);
+  await client.query("DELETE FROM password_resets WHERE user_id = $1", [userId]);
+  await client.query("DELETE FROM api_keys WHERE user_id = $1 AND kind IN ('session', 'cli') AND key_hash <> $2",
+    [userId, digest(keep).toString("hex")]);
 }
 
 async function signupOpen() {
@@ -51,21 +73,20 @@ async function signupOpen() {
   return Boolean(row?.value?.open);
 }
 
-/** In-memory brake on password guessing: 10 failures per address and email in 15 minutes. */
-const failures = new Map<string, { count: number; until: number }>();
-function tooManyFailures(key: string) {
-  const entry = failures.get(key);
-  return Boolean(entry && entry.until > Date.now() && entry.count >= 10);
+// Per visitor and account, so guessing one password does not lock out its owner or anyone else.
+const attempts = new Attempts(10);
+// Per visitor over all accounts: each guess costs a slow hash, and one address can try many emails.
+const visitorAttempts = new Attempts(100);
+const TOO_MANY = { error: "Too many attempts. Wait 15 minutes and try again." };
+function allowed(req: FastifyRequest, account: string) {
+  const visitor = visitorKey(req.ip);
+  return visitorAttempts.allow(visitor) && attempts.allow(visitor + " " + account.trim().toLowerCase());
 }
-function recordFailure(key: string) {
-  const entry = failures.get(key);
-  const fresh = !entry || entry.until <= Date.now();
-  failures.set(key, { count: fresh ? 1 : entry.count + 1, until: fresh ? Date.now() + 15 * 60_000 : entry.until });
-  if (failures.size > 10_000) failures.clear();
-}
+const succeeded = (req: FastifyRequest, account: string) =>
+  attempts.clear(visitorKey(req.ip) + " " + account.trim().toLowerCase());
 
 const PUBLIC = new Set(["GET /health", "POST /webhooks/github", "GET /auth/config", "POST /auth/login", "POST /auth/signup",
-  "GET /internal/instance"]);
+  "POST /auth/reset", "GET /internal/instance"]);
 const PROJECT_ROUTES = new Set(["/projects/:id", "/projects/:id/logs/:source", "/projects/:id/rollback", "/projects/:id/config", "/projects/:id/deployments",
   "/projects/:id/metrics", "/projects/:id/uploads", "/projects/:id/domains", "/projects/:id/domains/:hostname",
   "/projects/:id/databases", "/projects/:id/team", "/projects/:id/share", "/projects/:id/env"]);
@@ -112,6 +133,7 @@ export function requireAdmin(req: FastifyRequest, reply: FastifyReply) {
   return false;
 }
 
+const userParams = { type: "object", properties: { id: { type: "string", format: "uuid" } } };
 const credentials = { type: "object", required: ["email", "password"], properties: {
   email: { type: "string", format: "email", maxLength: 254 },
   password: { type: "string", minLength: 8, maxLength: 200 },
@@ -142,9 +164,10 @@ export function registerAuth(app: FastifyInstance) {
         req.caller = { id: null, admin: true, root: true };
       } else {
         const { rows: [key] } = await db.query(
-          `UPDATE api_keys SET last_used_at = NOW()
+          `UPDATE api_keys SET last_used_at = NOW(),
+             expires_at = CASE WHEN kind = 'cli' THEN NOW() + make_interval(days => $2) ELSE expires_at END
            WHERE key_hash = $1 AND (expires_at IS NULL OR expires_at > NOW())
-           RETURNING user_id, (SELECT is_admin FROM users WHERE id = api_keys.user_id) AS is_admin`, [hash.toString("hex")]);
+           RETURNING user_id, (SELECT is_admin FROM users WHERE id = api_keys.user_id) AS is_admin`, [hash.toString("hex"), CLI_DAYS]);
         // Keys made before accounts existed act for the server owner until the first admin adopts them.
         if (key) req.caller = key.user_id ? { id: key.user_id, admin: key.is_admin, root: false } : { id: null, admin: true, root: true };
       }
@@ -181,9 +204,9 @@ export function registerAuth(app: FastifyInstance) {
    * First signup requires the key or the isolated host-only dashboard. Later accounts
    * need sign-ups to be open, even when created through the local dashboard.
    */
-  app.post<{ Body: { email: string; password: string; name?: string; setupKey?: string; client?: string; clientName?: string } }>(
+  app.post<{ Body: { email: string; password: string; name?: string; setupKey?: string } & Client }>(
     "/auth/signup", { schema: { body: credentials } }, async (req, reply) => {
-      const { email, password, name = "", setupKey = "", client, clientName } = req.body;
+      const { email, password, name = "", setupKey = "" } = req.body;
       const connection = await db.connect();
       let user;
       try {
@@ -224,28 +247,67 @@ export function registerAuth(app: FastifyInstance) {
       } finally {
         connection.release();
       }
-      const token = await issueToken(user.id, client === "cli" ? "key" : "session", clientName || (client === "cli" ? "CLI" : "Dashboard"));
+      const token = await signIn(user.id, req.body);
       return reply.code(201).header("Cache-Control", "no-store").send({ token, user });
     });
 
-  app.post<{ Body: { email: string; password: string; client?: string; clientName?: string } }>(
+  app.post<{ Body: { email: string; password: string } & Client }>(
     "/auth/login", { schema: { body: credentials } }, async (req, reply) => {
-      const { email, password, client, clientName } = req.body;
-      const throttle = req.ip + " " + email.trim().toLowerCase();
-      if (tooManyFailures(throttle)) return reply.code(429).send({ error: "Too many failed sign-ins. Wait 15 minutes." });
+      const { email, password } = req.body;
+      if (!allowed(req, email)) return reply.code(429).send(TOO_MANY);
       const { rows: [user] } = await db.query(
         "SELECT id, email, name, is_admin, password_hash FROM users WHERE lower(email) = lower($1)", [email.trim()]);
-      if (!user || !await checkPassword(password, user.password_hash)) {
-        recordFailure(throttle);
+      if (!await checkPassword(password, user?.password_hash ?? await decoy) || !user) {
         return reply.code(401).send({ error: "Wrong email or password" });
       }
-      const token = await issueToken(user.id, client === "cli" ? "key" : "session", clientName || (client === "cli" ? "CLI" : "Dashboard"));
+      succeeded(req, email);
+      const token = await signIn(user.id, req.body);
       const { password_hash: _, ...profile } = user;
       return reply.header("Cache-Control", "no-store").send({ token, user: profile });
     });
 
+  /**
+   * Sets a new password with a one-time code from an admin. The setup key works too, so the only
+   * admin can get back in from the server itself.
+   */
+  app.post<{ Body: { email: string; code: string; newPassword: string } & Client }>("/auth/reset", { schema: { body: {
+    type: "object", required: ["email", "code", "newPassword"], properties: {
+      email: credentials.properties.email, code: { type: "string", minLength: 1, maxLength: 500 },
+      newPassword: credentials.properties.password, client: credentials.properties.client, clientName: credentials.properties.clientName,
+    } } } }, async (req, reply) => {
+    const { email, code, newPassword } = req.body;
+    // Shares the login's count, so a reset is not a second set of guesses.
+    if (!allowed(req, email)) return reply.code(429).send(TOO_MANY);
+    const hash = digest(code.trim());
+    const client = await db.connect();
+    let user;
+    try {
+      await client.query("BEGIN");
+      ({ rows: [user] } = await client.query(
+        `SELECT u.id, u.email, u.name, u.is_admin FROM users u LEFT JOIN password_resets r ON r.user_id = u.id
+         WHERE lower(u.email) = lower($1) AND ($3 OR (r.code_hash = $2 AND r.expires_at > NOW())) FOR UPDATE OF u`,
+        [email.trim(), hash.toString("hex"), Boolean(root && timingSafeEqual(root, hash))]));
+      // Two requests can hold the same code: the second waited for the first and must not use it again.
+      const usable = user && (root && timingSafeEqual(root, hash) || (await client.query(
+        "SELECT 1 FROM password_resets WHERE user_id = $1 AND code_hash = $2", [user.id, hash.toString("hex")])).rowCount);
+      if (!usable) {
+        await client.query("ROLLBACK");
+        return reply.code(403).send({ error: "The email or reset code is wrong, or the code has expired. Ask an admin for a new one." });
+      }
+      await setPassword(client, user.id, newPassword);
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+    succeeded(req, email);
+    return reply.header("Cache-Control", "no-store").send({ token: await signIn(user.id, req.body), user });
+  });
+
   app.post("/auth/logout", async (req, reply) => {
-    const token = /^Bearer ([^\s]+)$/i.exec(req.headers.authorization ?? "")?.[1];
+    const token = bearer(req);
     if (token) await db.query("DELETE FROM api_keys WHERE key_hash = $1 AND kind = 'session'", [digest(token).toString("hex")]);
     return reply.code(204).send();
   });
@@ -262,13 +324,11 @@ export function registerAuth(app: FastifyInstance) {
       currentPassword: { type: "string", maxLength: 200 }, newPassword: { type: "string", minLength: 8, maxLength: 200 },
     } } } }, async (req, reply) => {
     if (!req.caller.id) return reply.code(400).send({ error: "The server key has no password" });
+    if (!allowed(req, "id:" + req.caller.id)) return reply.code(429).send(TOO_MANY);
     const { rows: [user] } = await db.query("SELECT password_hash FROM users WHERE id = $1", [req.caller.id]);
     if (!await checkPassword(req.body.currentPassword, user.password_hash)) return reply.code(403).send({ error: "The current password is wrong" });
-    await db.query("UPDATE users SET password_hash = $1 WHERE id = $2", [await hashPassword(req.body.newPassword), req.caller.id]);
-    // Sign out every other dashboard session.
-    const token = /^Bearer ([^\s]+)$/i.exec(req.headers.authorization ?? "")?.[1] ?? "";
-    await db.query("DELETE FROM api_keys WHERE user_id = $1 AND kind = 'session' AND key_hash <> $2",
-      [req.caller.id, digest(token).toString("hex")]);
+    succeeded(req, "id:" + req.caller.id);
+    await setPassword(db, req.caller.id, req.body.newPassword, bearer(req));
     return reply.code(204).send();
   });
 
@@ -279,8 +339,11 @@ export function registerAuth(app: FastifyInstance) {
     if (!requireAdmin(req, reply)) return;
     reply.header("Cache-Control", "no-store");
     const { rows } = await db.query(
-      `SELECT u.id, u.email, u.name, u.is_admin, u.created_at, COUNT(p.id)::int AS projects
-       FROM users u LEFT JOIN projects p ON p.user_id = u.id GROUP BY u.id ORDER BY u.created_at`);
+      `SELECT u.id, u.email, u.name, u.is_admin, u.created_at,
+              (SELECT COUNT(*)::int FROM projects p WHERE p.user_id = u.id AND p.preview_number IS NULL) AS projects,
+              (SELECT COUNT(*)::int FROM databases d WHERE d.user_id = u.id) AS databases,
+              (SELECT COUNT(*)::int FROM team_members m WHERE m.user_id = u.id AND m.role = 'owner') AS teams
+       FROM users u ORDER BY u.created_at`);
     return { users: rows, signupOpen: await signupOpen() };
   });
 
@@ -294,7 +357,7 @@ export function registerAuth(app: FastifyInstance) {
   });
 
   app.patch<{ Params: { id: string }; Body: { admin: boolean } }>("/admin/users/:id", { schema: {
-    params: { type: "object", properties: { id: { type: "string", format: "uuid" } } },
+    params: userParams,
     body: { type: "object", required: ["admin"], properties: { admin: { type: "boolean" } } } } }, async (req, reply) => {
     if (!requireAdmin(req, reply)) return;
     if (req.params.id === req.caller.id && !req.body.admin) return reply.code(400).send({ error: "You cannot remove your own admin role" });
@@ -302,13 +365,96 @@ export function registerAuth(app: FastifyInstance) {
     return updated.rowCount ? reply.code(204).send() : reply.code(404).send({ error: "User not found" });
   });
 
+  /** A one-time code an admin gives to someone who forgot their password. Runix sends no email. */
+  app.post<{ Params: { id: string } }>("/admin/users/:id/reset", { schema: { params: userParams } }, async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    const code = randomBytes(18).toString("base64url");
+    const { rows: [saved] } = await db.query(
+      `INSERT INTO password_resets (user_id, code_hash, expires_at)
+       SELECT id, $2, NOW() + make_interval(hours => $3) FROM users WHERE id = $1
+       ON CONFLICT (user_id) DO UPDATE SET code_hash = EXCLUDED.code_hash, expires_at = EXCLUDED.expires_at
+       RETURNING expires_at`, [req.params.id, digest(code).toString("hex"), RESET_HOURS]);
+    if (!saved) return reply.code(404).send({ error: "User not found" });
+    return reply.header("Cache-Control", "no-store").code(201).send({ code, expiresAt: saved.expires_at });
+  });
+
+  /**
+   * Deletes an account. What it owns keeps running: with ?transfer=true it moves to the calling
+   * admin (a team's projects to that team's owner), otherwise the account must own nothing.
+   */
+  app.delete<{ Params: { id: string }; Querystring: { transfer?: boolean } }>("/admin/users/:id", { schema: { params: userParams,
+    querystring: { type: "object", properties: { transfer: { type: "boolean" } } } } }, async (req, reply) => {
+    if (!requireAdmin(req, reply)) return;
+    const { id } = req.params, { transfer } = req.query, admin = req.caller.id;
+    if (id === admin) return reply.code(400).send({ error: "You cannot delete your own account" });
+    if (transfer && !admin) return reply.code(400).send({ error: "Sign in with an admin account to take over this account's projects" });
+    const client = await db.connect();
+    const refuse = async (status: number, body: object) => {
+      await client.query("ROLLBACK");
+      return reply.code(status).send(body);
+    };
+    try {
+      await client.query("BEGIN");
+      // Nobody can sign up, change roles or take ownership of something until this is decided.
+      await client.query("LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE");
+      const { rows: [user] } = await client.query(
+        `SELECT is_admin, NOT EXISTS (SELECT 1 FROM users o WHERE o.is_admin AND o.id <> u.id) AS last_admin
+         FROM users u WHERE id = $1 FOR UPDATE`, [id]);
+      if (!user) return await refuse(404, { error: "User not found" });
+      if (user.last_admin) return await refuse(409, { error: "This is the only admin. Make another account an admin first." });
+      const { rows: [owned] } = await client.query(
+        `SELECT (SELECT COUNT(*)::int FROM projects WHERE user_id = $1 AND preview_number IS NULL) AS projects,
+                (SELECT COUNT(*)::int FROM databases WHERE user_id = $1) AS databases,
+                (SELECT COUNT(*)::int FROM team_members WHERE user_id = $1 AND role = 'owner') AS teams`, [id]);
+      const list = Object.entries(owned as Record<string, number>).filter(([, count]) => count)
+        .map(([name, count]) => `${count} ${count === 1 ? name.slice(0, -1) : name}`);
+      if (list.length && !transfer) {
+        return await refuse(409, { code: "owns", owned,
+          error: `This account still owns ${list.join(", ")}. Take them over or delete them first.` });
+      }
+      if (transfer) {
+        await client.query(
+          `UPDATE projects p SET user_id = COALESCE((SELECT m.user_id FROM team_members m
+             WHERE m.team_id = p.team_id AND m.role = 'owner' AND m.user_id <> $1), $2) WHERE user_id = $1`, [id, admin]);
+        // Both accounts can have a database with this name.
+        await client.query(
+          `UPDATE databases d SET user_id = $2, name = CASE WHEN EXISTS (SELECT 1 FROM databases o WHERE o.user_id = $2 AND o.name = d.name)
+             THEN rtrim(left(d.name, 54), '-') || '-' || left(d.id::text, 8) ELSE d.name END WHERE user_id = $1`, [id, admin]);
+        // Backups need their storage; storage nobody uses goes with the account.
+        await client.query(
+          `UPDATE backup_destinations b SET user_id = $2 WHERE user_id = $1 AND
+             (EXISTS (SELECT 1 FROM databases WHERE backup_destination_id = b.id) OR
+              EXISTS (SELECT 1 FROM database_backups WHERE destination_id = b.id))`, [id, admin]);
+        const { rows: teams } = await client.query("DELETE FROM team_members WHERE user_id = $1 AND role = 'owner' RETURNING team_id", [id]);
+        for (const { team_id } of teams) {
+          await client.query(
+            `INSERT INTO team_members (team_id, user_id, role) VALUES ($1, $2, 'owner')
+             ON CONFLICT (team_id, user_id) DO UPDATE SET role = 'owner'`, [team_id, admin]);
+        }
+      }
+      await client.query("DELETE FROM team_members WHERE user_id = $1", [id]);
+      await client.query("DELETE FROM users WHERE id = $1", [id]);
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      // Only previews of a deleted project are not counted above. They remove themselves.
+      if ((error as { code?: string }).code === "23503") {
+        return reply.code(409).send({ error: "Runix is still cleaning up this account's pull request previews. Try again in a few minutes." });
+      }
+      throw error;
+    } finally {
+      client.release();
+    }
+    return reply.code(204).send();
+  });
+
   // ---------------------------------------------------------------------------------------------
-  // API keys (each account manages its own; sessions are not listed)
+  // API keys and CLI logins (each account manages its own; dashboard sessions are not listed)
 
   app.get("/api-keys", async (req, reply) => {
     reply.header("Cache-Control", "no-store");
     return (await db.query(
-      `SELECT ${metadata} FROM api_keys WHERE kind = 'key' AND user_id IS NOT DISTINCT FROM $1 ORDER BY created_at DESC, id`,
+      `SELECT ${metadata} FROM api_keys WHERE kind IN ('key', 'cli') AND (expires_at IS NULL OR expires_at > NOW()) AND user_id IS NOT DISTINCT FROM $1 ORDER BY created_at DESC, id`,
       [req.caller.id])).rows;
   });
   app.post<{ Body: { name: string } }>("/api-keys", {
@@ -324,7 +470,7 @@ export function registerAuth(app: FastifyInstance) {
     return reply.header("Cache-Control", "no-store").code(201).send({ ...result.rows[0], key });
   });
   app.delete<{ Params: { id: string } }>("/api-keys/:id", {
-    schema: { params: { type: "object", properties: { id: { type: "string", format: "uuid" } } } }
+    schema: { params: userParams }
   }, async (req, reply) => {
     const removed = await db.query("DELETE FROM api_keys WHERE id = $1 AND user_id IS NOT DISTINCT FROM $2", [req.params.id, req.caller.id]);
     if (!removed.rowCount) return reply.code(404).send({ error: "API key not found" });

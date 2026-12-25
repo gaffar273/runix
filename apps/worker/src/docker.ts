@@ -1,48 +1,16 @@
 import { spawn } from "node:child_process";
 import { CADDY_IMAGE, db } from "@runix/db";
-import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { docker, engineEnv, remoteEngine } from "@runix/shared/engine";
+import { docker, engineEnv } from "@runix/shared/engine";
+import type { Owner } from "@runix/shared/network";
 import { access } from "node:fs/promises";
 import {
   containerLogs, dockerEnv, mappedPort, ownLabels, removeContainer, removeImage, runContainer, waitForReady,
   type ResourceLimits,
 } from "@runix/shared/container";
+import { outOfMemory, withBuilder } from "./builder.js";
 import { generateDockerfile, readPackageJson } from "./dockerfile.js";
 import { prepareRailpack, type BuildCommands, type BuildInfo } from "./railpack.js";
-
-/** BuildKit in a container of its own, for Railpack builds on engines with the classic image store. */
-export const RAILPACK_BUILDER = "runix-railpack";
-let railpackBuilder: Promise<string[]> | undefined;
-
-/**
- * The `docker` arguments that start a Railpack build. Railpack's frontend uses BuildKit merge
- * operations, which Docker's built-in builder allows only with the containerd image store: the
- * default from Docker 29 and in Docker Desktop, but not on older engines or on servers upgraded
- * from one. There the build runs on a `docker-container` builder and the image is loaded back.
- */
-function railpackBuild(onLog?: (chunk: string) => void): Promise<string[]> {
-  const remote = remoteEngine.getStore();
-  // Remote builders record a temporary pipe address, so create and release them per build.
-  const builder = remote ? RAILPACK_BUILDER + "-" + randomUUID() : RAILPACK_BUILDER;
-  const prepare = async () => {
-    const { stdout } = await docker(["info", "--format", "{{json .DriverStatus}}"]);
-    if (stdout.includes("io.containerd.snapshotter")) return ["build"];
-    // The builder's container outlives this process and is reused by name when it is recreated.
-    await docker(["buildx", "inspect", builder]).catch(() =>
-      docker(["buildx", "create", "--name", builder, "--driver", "docker-container"]));
-    return ["buildx", "build", "--builder", builder, "--load"];
-  };
-  if (remote) return prepare();
-  railpackBuilder ??= prepare();
-  railpackBuilder.catch(() => { railpackBuilder = undefined; });
-  return railpackBuilder.then(args => {
-    if (args[0] === "buildx") {
-      onLog?.(`Docker uses its classic image store: building with BuildKit in a container (builder ${RAILPACK_BUILDER})\n`);
-    }
-    return args;
-  });
-}
 
 export function runCommandStream(
   cmd: string,
@@ -81,6 +49,20 @@ export function runCommandStream(
       else reject(new Error(`${cmd} ${args[0]} exited with code ${code}`));
     });
   });
+}
+
+/** One image build with `docker`. Says so when a step ran out of memory. */
+export async function runBuild(args: string[], onLog?: (chunk: string) => void, options: { signal?: AbortSignal; env?: NodeJS.ProcessEnv } = {}) {
+  let tail = "";
+  try {
+    await runCommandStream("docker", args, chunk => {
+      tail = (tail + chunk).slice(-8192);
+      onLog?.(chunk);
+    }, options);
+  } catch (error) {
+    const hint = !options.signal?.aborted && outOfMemory(tail);
+    throw hint ? new Error(`${(error as Error).message}. ${hint}`) : error;
+  }
 }
 
 const hasOverrides = (commands: BuildCommands) => Boolean(commands.install || commands.build || commands.start);
@@ -137,17 +119,12 @@ export async function buildImage(buildDir: string, imageTag: string, options: {
   const labels = Object.entries({ ...options.labels, ...ownLabels() }).flatMap(([key, value]) => ["--label", `${key}=${value}`]);
   // Railpack's frontend ignores --label: build under a temporary tag, then stamp the labels on.
   const builtTag = info.builder === "railpack" ? `${imageTag}-unlabelled` : imageTag;
-  let build: string[] = [];
   try {
-    build = info.builder === "railpack" ? await railpackBuild(onLog) : ["build"];
-    await runCommandStream("docker", [
+    await withBuilder({ merges: info.builder === "railpack", onLog }, (build, env) => runBuild([
       ...build, "--progress=plain", "-f", dockerfile, ...labels, ...extraArgs, "-t", builtTag, buildDir,
-    ], onLog, { signal: options.signal, env: { ...process.env, ...extraEnv, DOCKER_BUILDKIT: "1" } });
+    ], onLog, { signal: options.signal, env: { ...env, ...extraEnv, DOCKER_BUILDKIT: "1" } }));
     if (builtTag !== imageTag) await addLabels(builtTag, imageTag, labels, options.signal);
   } finally {
-    if (remoteEngine.getStore() && build[0] === "buildx") {
-      await docker(["buildx", "rm", build[3]]).catch(() => {});
-    }
     await cleanup().catch(() => {});
     if (builtTag !== imageTag) await removeImage(builtTag);
   }
@@ -202,7 +179,7 @@ export async function buildAndRunContainer(
   buildDir: string,
   options: {
     staticInfo?: BuildInfo;
-    limits: ResourceLimits;
+    project: ResourceLimits & Owner;
     containerPort?: number;
     envVars?: Record<string, string>;
     commands?: BuildCommands;
@@ -236,7 +213,7 @@ export async function buildAndRunContainer(
   onLog?.(`\n--- Starting container: ${containerName} (port ${containerPort}) ---\n`);
   try {
     signal?.throwIfAborted();
-    await runContainer(containerName, imageTag, containerPort, envVars, options.limits, { labels });
+    await runContainer(containerName, imageTag, containerPort, envVars, options.project, { labels });
     await recordImageSize(deploymentId, containerName, onLog);
     const port = await mappedPort(containerName, containerPort);
     const timeoutMs = (Number(process.env.RUNIX_READY_TIMEOUT_SEC) || 60) * 1000;

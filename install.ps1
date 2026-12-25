@@ -44,7 +44,7 @@ function Start-RunixDesktopAlerts {
 $saved = @{}
 Push-Location -LiteralPath $PSScriptRoot
 try {
-    foreach ($name in 'RUNIX_LOCAL_PORT','RUNIX_MODE','RUNIX_BASE_DOMAIN','RUNIX_HTTP_PORT','RUNIX_HTTPS_PORT','RUNIX_IMAGE','RUNIX_VERSION','RUNIX_JANITOR_INTERVAL_HOURS') {
+    foreach ($name in 'RUNIX_LOCAL_PORT','RUNIX_MODE','RUNIX_BASE_DOMAIN','RUNIX_HTTP_PORT','RUNIX_HTTPS_PORT','RUNIX_IMAGE','RUNIX_VERSION','RUNIX_JANITOR_INTERVAL_HOURS','RUNIX_BUILD_CONCURRENCY','RUNIX_BUILD_CPUS','RUNIX_BUILD_MEMORY_MB') {
         $saved[$name] = [Environment]::GetEnvironmentVariable($name)
         [Environment]::SetEnvironmentVariable($name, $null)
     }

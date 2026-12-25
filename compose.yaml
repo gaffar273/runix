@@ -31,6 +31,9 @@ x-runix: &runix
     # A Tailscale Funnel node for the dashboard reaches Caddy's dashboard-only origin.
     RUNIX_DASHBOARD_ORIGIN: http://caddy:8082
     RUNIX_JANITOR_INTERVAL_HOURS: ${RUNIX_JANITOR_INTERVAL_HOURS:-}
+    RUNIX_BUILD_CONCURRENCY: ${RUNIX_BUILD_CONCURRENCY:-}
+    RUNIX_BUILD_CPUS: ${RUNIX_BUILD_CPUS:-}
+    RUNIX_BUILD_MEMORY_MB: ${RUNIX_BUILD_MEMORY_MB:-}
   volumes:
     # Runix builds and runs apps with this machine's Docker. Access to it is root-equivalent:
     # deploy repositories you trust, and give accounts only to people you trust.
@@ -48,8 +51,6 @@ x-runix: &runix
       condition: service_healthy
   networks:
     - internal
-    # App containers are on runix-apps; the proxy connects to them by name.
-    - apps
 
 services:
   init:
@@ -100,7 +101,7 @@ services:
     environment:
       <<: *runix-env
       RUNIX_LOCAL_PORT: ${RUNIX_LOCAL_PORT:-4080}
-    networks: [internal, apps, local]
+    networks: [internal, local]
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:4000/health"]
       interval: 10s
@@ -117,6 +118,9 @@ services:
   proxy:
     <<: *runix
     command: ["proxy"]
+    # The only service apps can reach. Runix also connects it to the network of each account or
+    # team that has apps. runix-apps carries apps deployed before those networks existed.
+    networks: [internal, apps]
 
   # Only this dashboard receives the local setup capability. No connection to app or tunnel networks.
   local:
@@ -191,7 +195,7 @@ volumes:
 networks:
   local:
   internal:
-  # Fixed names: Runix starts app containers and the tunnel connector on these networks itself.
+  # Fixed names: Runix starts the tunnel connector on runix-edge itself.
   apps:
     name: runix-apps
   edge:

@@ -6,7 +6,7 @@ import { PassThrough } from "node:stream";
 import { createGunzip, createGzip } from "node:zlib";
 import { spawn } from "node:child_process";
 import {
-  db, deleteBackup, ENGINES, execInDatabase, openBackup, redact, setDatabaseRunning, storeBackup, waitForDatabase,
+  db, deleteBackup, ENGINES, execInDatabase, openBackup, openDatabase, redact, setDatabaseRunning, storeBackup, waitForDatabase,
   type DatabaseRow, type Destination, type Engine,
 } from "@runix/db";
 
@@ -82,7 +82,7 @@ type BackupRow = {
 async function loadDatabase(id: string) {
   const { rows: [row] } = await db.query<DatabaseRow>("SELECT * FROM databases WHERE id = $1", [id]);
   if (!row) throw new Error("The database was deleted");
-  return row;
+  return openDatabase(row);
 }
 
 async function loadDestination(id: string | null) {
@@ -239,7 +239,7 @@ async function runJob(table: "database_backups" | "database_restores", row: { id
       await db.query("UPDATE database_restores SET status = 'succeeded', finished_at = NOW(), updated_at = NOW() WHERE id = $1", [row.id]);
     }
   } catch (error) {
-    const database = await db.query("SELECT password FROM databases WHERE id = $1", [row.database_id]).then(r => r.rows[0], () => null);
+    const database = await loadDatabase(row.database_id).catch(() => null);
     const message = redact((error as Error).message || "Unknown error", { password: database?.password ?? "" }).slice(0, 2000);
     console.error(`${table === "database_backups" ? "Backup" : "Restore"} ${row.id} failed:`, message);
     await db.query(`UPDATE ${table} SET status = 'failed', error_message = $2, finished_at = NOW(), updated_at = NOW() WHERE id = $1`,

@@ -4,6 +4,7 @@ export * from "./serverless.js";
 export * from "./migrate.js";
 export * from "./github.js";
 export * from "./instance.js";
+export * from "./secrets.js";
 export * from "./databases.js";
 export * from "./backup-storage.js";
 export * from "./ssh.js";

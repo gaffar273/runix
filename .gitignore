@@ -25,3 +25,6 @@ npm-debug.log*
 # OS metadata
 .DS_Store
 Thumbs.db
+
+# Local video project
+/Runix-Video/

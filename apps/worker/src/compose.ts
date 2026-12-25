@@ -4,11 +4,13 @@ import { tmpdir } from "node:os";
 import { activateDeployment, db, CADDY_IMAGE, withServer } from "@runix/db";
 import type { RedisClient } from "@runix/queue";
 import { composeContainers, composeLabels, removeCompose } from "@runix/shared/compose";
-import { ensureAppNetwork, mappedPort, waitForReady } from "@runix/shared/container";
+import { mappedPort, waitForReady } from "@runix/shared/container";
+import { connectNetwork, ensureNetwork } from "@runix/shared/network";
 import { projectUrl } from "@runix/shared/domain";
 import { docker, remoteEngine } from "@runix/shared/engine";
 import { composePlan, type StackProject } from "./compose-plan.js";
-import { recordImageSize, runCommandStream } from "./docker.js";
+import { withBuilder } from "./builder.js";
+import { recordImageSize, runBuild, runCommandStream } from "./docker.js";
 
 const labelArgs = (labels: Record<string, string>) =>
   Object.entries(labels).flatMap(([key, value]) => ["--label", key + "=" + value]);
@@ -91,18 +93,20 @@ export async function deployCompose(redis: RedisClient, project: StackProject, d
       let stopped = false;
       try {
         signal.throwIfAborted();
-        await ensureAppNetwork();
-        for (const build of plan.builds) {
-          onLog("Building " + build.image + "\n");
-          await runCommandStream("docker", ["build", "--progress=plain", "-f", build.dockerfile,
-            ...labelArgs(plan.labels), "-t", build.image, build.context], onLog, { signal });
-        }
+        const network = await ensureNetwork(project);
+        if (plan.builds.length) await withBuilder({ onLog }, async (command, env) => {
+          for (const build of plan.builds) {
+            onLog("Building " + build.image + "\n");
+            await runBuild([...command, "--progress=plain", "-f", build.dockerfile,
+              ...labelArgs(plan.labels), "-t", build.image, build.context], onLog, { signal, env });
+          }
+        });
         for (const name of plan.volumeNames) await ensureVolume(name, projectId);
         // Finish all pulls and validate the stack before interrupting a stateful release.
         await compose(["create", "--no-build", "--quiet-pull"]);
         // Connect before startup for linked databases. Only the unique container name is
-        // registered on the shared bridge, never the stack's short service aliases.
-        if (!stableAlias) await docker(["network", "connect", "runix-apps", plan.container]);
+        // registered on the owner's bridge, never the stack's short service aliases.
+        if (!stableAlias) await connectNetwork(network, plan.container);
         if (old.length && plan.volumeNames.length) {
           onLog("Holding new requests while switching the stack's volumes\n");
           if (!remote) await redis.set("runix:switch:" + project.slug, id, { EX: 300 });

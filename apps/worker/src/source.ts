@@ -3,15 +3,16 @@ import { lstat, readFile } from "node:fs/promises";
 import { parseEnv } from "node:util";
 import { sourcePath } from "@runix/shared/source";
 
-export async function sourceDirectory(checkout: string, root: string) {
+/** A folder of the checkout from the project's settings, never one outside it. */
+export async function sourceDirectory(checkout: string, root: string, setting = "Root directory") {
   if (!root) return checkout;
-  if (!sourcePath.test(root)) throw new Error("Invalid project root directory");
+  if (!sourcePath.test(root)) throw new Error(setting + " is not a valid folder: " + root);
   let dir = checkout;
   for (const segment of root.split("/")) {
     dir = path.join(dir, segment);
     const info = await lstat(dir).catch(() => null);
     if (!info?.isDirectory() || info.isSymbolicLink()) {
-      throw new Error("Root directory is missing or contains a symbolic link: " + root);
+      throw new Error(setting + " is missing or contains a symbolic link: " + root);
     }
   }
   return dir;

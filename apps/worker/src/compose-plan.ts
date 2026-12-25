@@ -2,10 +2,11 @@ import path from "node:path";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import { parse } from "yaml";
 import { composeLabels } from "@runix/shared/compose";
-import type { ResourceLimits } from "@runix/shared/container";
+import { direct, PORT_LABEL, type ResourceLimits } from "@runix/shared/container";
+import type { Owner } from "@runix/shared/network";
 import { templateStack } from "./templates.js";
 
-export type StackProject = ResourceLimits & {
+export type StackProject = ResourceLimits & Owner & {
   id: string; project_id: string; compose_template: string | null; compose_secret: string | null;
   compose_service: string | null; compose_auto_port: boolean; container_port: number;
   health_check_path: string | null; slug: string; domain?: string; https?: boolean; http_port?: number;
@@ -180,7 +181,8 @@ export async function composePlan(dir: string, project: StackProject, vars: Vars
   const { name, port } = publicService(targets, project);
   const app = services[name];
   app.environment = { PORT: String(port), ...vars, ...app.environment as Vars };
-  if (!remote) app.ports = [`127.0.0.1::${port}`];
+  app.labels = { ...app.labels as Vars, [PORT_LABEL]: String(port) };
+  if (!remote && !direct) app.ports = [`127.0.0.1::${port}`];
   const config = { services, volumes, networks: { default: { labels } } };
   return { stack, builds, labels, name, port, container: app.container_name as string, services: Object.keys(services),
     volumeNames: Object.values(volumes).map(v => (v as { name: string }).name),

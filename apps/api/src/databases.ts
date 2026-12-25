@@ -2,8 +2,8 @@ import { randomBytes } from "node:crypto";
 import path from "node:path";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
-  databaseNames, databaseState, db, deleteBackup, ENGINES, internalUrl, isEngine, publicUrl, redact,
-  removeDatabaseContainer, startDatabaseContainer, testDestination, type DatabaseRow, type Destination,
+  databaseNames, databaseState, db, deleteBackup, ENGINES, internalUrl, isEngine, openDatabase, publicUrl, redact,
+  removeDatabaseContainer, seal, startDatabaseContainer, testDestination, type DatabaseRow, type Destination,
 } from "@runix/db";
 import { baseDomain, runixMode } from "@runix/shared/domain";
 import { canAccessProject, USER_LIMITS, type Caller } from "./auth.js";
@@ -30,7 +30,7 @@ async function ownDatabase(caller: Caller, id: string) {
   const params: unknown[] = [id];
   const { rows: [row] } = await db.query<DatabaseRow & { status: string; status_message: string | null }>(
     `SELECT * FROM databases d WHERE d.id = $1 AND ${owned(caller, "d", params)}`, params);
-  return row ?? null;
+  return row ? openDatabase(row) : null;
 }
 
 async function ownDestination(caller: Caller, id: string) {
@@ -71,7 +71,7 @@ const destinationView = (row: Destination & { name: string }) => ({
 /** Finishes provisioning that an API restart interrupted. */
 export async function resumeDatabases(log: (message: string) => void) {
   const { rows } = await db.query<DatabaseRow>("SELECT * FROM databases WHERE status = 'creating'");
-  for (const database of rows) await provision(database, log);
+  for (const row of rows) await provision(openDatabase(row), log);
 }
 
 export function registerDatabases(app: FastifyInstance) {
@@ -128,7 +128,8 @@ export function registerDatabases(app: FastifyInstance) {
         `INSERT INTO databases (id, user_id, name, engine, version, container_name, volume_name, db_name, username, password, memory_limit_mb)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING *`,
         [id, req.caller.id, name, engine, version, names.container, names.volume, dbName,
-          engine === "redis" ? "default" : "runix", randomBytes(24).toString("hex"), memoryLimitMb]));
+          engine === "redis" ? "default" : "runix", await seal(randomBytes(24).toString("hex")), memoryLimitMb]));
+      database = openDatabase(database);
     } catch (error) {
       if ((error as { code?: string }).code === "23505") return reply.code(409).send({ error: `You already have a database named ${name}` });
       throw error;
@@ -413,7 +414,7 @@ export function registerDatabases(app: FastifyInstance) {
       [req.caller.id, body.name.trim(), body.kind, folder,
         body.kind === "s3" ? body.endpoint!.trim().replace(/\/+$/, "") : null, body.kind === "s3" ? body.region?.trim() || "us-east-1" : null,
         body.kind === "s3" ? body.bucket!.trim() : null, body.prefix?.trim() ?? "",
-        body.kind === "s3" ? body.accessKeyId!.trim() : null, body.kind === "s3" ? body.secretAccessKey! : null,
+        body.kind === "s3" ? body.accessKeyId!.trim() : null, body.kind === "s3" ? await seal(body.secretAccessKey!) : null,
         body.forcePathStyle ?? true]);
     return reply.code(201).header("Cache-Control", "no-store").send(destinationView(row));
   });

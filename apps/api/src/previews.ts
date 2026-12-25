@@ -107,10 +107,10 @@ async function recordPull(parentId: string, repo: string, event: PullEvent, deli
         const { rows } = await client.query(
           `INSERT INTO projects (preview_parent_id, preview_number, name, slug, repo_url, branch, user_id, server_id, team_id,
               deployment_mode, container_port, health_check_path, idle_timeout_sec, memory_limit_mb, cpu_limit,
-              pids_limit, compose_service, compose_auto_port, root_directory)
+              pids_limit, compose_service, compose_auto_port, root_directory, output_directory)
            SELECT id, $2, name || ' · PR #' || $2::integer, $3, $4, $5, user_id, server_id, team_id,
               deployment_mode, container_port, health_check_path, idle_timeout_sec, memory_limit_mb, cpu_limit,
-              pids_limit, compose_service, compose_auto_port, root_directory FROM projects WHERE id=$1
+              pids_limit, compose_service, compose_auto_port, root_directory, output_directory FROM projects WHERE id=$1
            ON CONFLICT (slug) DO NOTHING RETURNING id`,
           [parentId, number, previewSlug(parent.slug, number, fallback), "https://github.com/" + repo, pr.head.ref]);
         preview = rows[0];
@@ -174,18 +174,20 @@ async function postComments(log: FastifyBaseLogger) {
   }
 }
 
-async function removeClosed(remove: (id: string) => Promise<boolean>, log: FastifyBaseLogger) {
+type Remove = (id: string, force: boolean) => Promise<boolean>;
+async function removeClosed(remove: Remove, log: FastifyBaseLogger) {
   const { rows } = await db.query(
-    `SELECT p.id FROM projects p LEFT JOIN preview_pulls r
+    `SELECT p.id, p.preview_parent_id IS NULL AS abandoned FROM projects p LEFT JOIN preview_pulls r
        ON r.project_id=p.preview_parent_id AND r.number=p.preview_number
      WHERE p.preview_number IS NOT NULL AND r.closed IS DISTINCT FROM false`);
   for (const row of rows) {
-    try { await remove(row.id); }
+    // Its project is already deleted, perhaps because their server is gone. Do not wait for that server.
+    try { await remove(row.id, row.abandoned); }
     catch (err) { log.warn({ err }, "Could not remove preview, will retry"); }
   }
 }
 
-export function startPreviewJobs(remove: (id: string) => Promise<boolean>, log: FastifyBaseLogger) {
+export function startPreviewJobs(remove: Remove, log: FastifyBaseLogger) {
   for (const job of [() => removeClosed(remove, log), () => postComments(log)]) {
     const run = async () => {
       try { await job(); }

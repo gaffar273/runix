@@ -1,11 +1,14 @@
 import path from "node:path";
 import { docker } from "@runix/shared/engine";
+import { sourcePath } from "@runix/shared/source";
 import { cp, lstat, mkdir, rm } from "node:fs/promises";
 import { removeImage } from "@runix/shared/container";
 import { buildImage } from "./docker.js";
+import { sourceDirectory } from "./source.js";
 import { readPackageJson } from "./dockerfile.js";
 import type { BuildCommands, BuildInfo } from "./railpack.js";
 
+/** Where build tools put a site, tried in this order unless the project sets its own folder. */
 const OUTPUT_DIRS = ["dist", "build", "out", "public"];
 /**
  * Files that mark an app in another language: such a repository is built with Railpack, even
@@ -53,7 +56,7 @@ export async function isPlainStaticSite(dir: string, commands: BuildCommands = {
  * Docker's dependency cache, and never leaves root-owned files the worker cannot delete.
  * The build output is then copied out of a stopped container.
  */
-async function buildInImage(slug: string, deploymentId: string, buildDir: string, envVars: Record<string, string>,
+async function buildInImage(slug: string, deploymentId: string, buildDir: string, outputs: string[], envVars: Record<string, string>,
   commands: BuildCommands, onLog?: (chunk: string) => void, signal?: AbortSignal) {
   const imageTag = `runix-static-${slug}:${deploymentId}`;
   const container = `runix-static-${slug}-${deploymentId}`;
@@ -65,8 +68,9 @@ async function buildInImage(slug: string, deploymentId: string, buildDir: string
     });
     await docker(["create", "--name", container, imageTag]);
     await mkdir(outputDir);
-    for (const dir of OUTPUT_DIRS) {
+    for (const dir of outputs) {
       // A missing directory is the common case, not an error.
+      await mkdir(path.dirname(path.join(outputDir, dir)), { recursive: true });
       const copied = await docker(["cp", `${container}:/app/${dir}`, path.join(outputDir, dir)]).then(() => true, () => false);
       if (copied) onLog?.(`Copied build output /app/${dir}\n`);
     }
@@ -84,6 +88,8 @@ export async function buildStaticSite(
   options?: {
     envVars?: Record<string, string>;
     commands?: BuildCommands;
+    /** The folder to publish, relative to the project's root directory. Empty: detect it. */
+    outputDirectory?: string;
     onLog?: (chunk: string) => void;
     signal?: AbortSignal;
   }
@@ -93,7 +99,9 @@ export async function buildStaticSite(
     throw new Error("Invalid slug or deployment ID for a static site");
   }
 
-  const { envVars = {}, commands = {}, onLog, signal } = options ?? {};
+  const { envVars = {}, commands = {}, outputDirectory = "", onLog, signal } = options ?? {};
+  if (outputDirectory && !sourcePath.test(outputDirectory)) throw new Error("Invalid output folder");
+  const outputs = outputDirectory ? [outputDirectory] : OUTPUT_DIRS;
   const absBuildDir = path.resolve(buildDir);
   const pkg = await readPackageJson(absBuildDir);
 
@@ -101,20 +109,25 @@ export async function buildStaticSite(
   let info: BuildInfo;
   if (pkg && (pkg.scripts?.build || commands.build)) {
     onLog?.("\n--- Building static site ---\n");
-    const built = await buildInImage(slug, deploymentId, absBuildDir, envVars, commands, onLog, signal);
+    const built = await buildInImage(slug, deploymentId, absBuildDir, outputs, envVars, commands, onLog, signal);
     info = built.info;
-    sourceDir = await findSiteRoot(built.outputDir, OUTPUT_DIRS);
+    sourceDir = await findSiteRoot(built.outputDir, outputs);
   } else {
     onLog?.("\n--- No build script found, publishing static files directly ---\n");
     if (commands.install || commands.build) {
       onLog?.("The project's install and build commands need a package.json in static mode; they were not run.\n");
     }
     info = { builder: "static", language: "Static files", install: null, build: null, start: null };
-    sourceDir = await findSiteRoot(absBuildDir, [...OUTPUT_DIRS, "."]);
+    sourceDir = outputDirectory
+      ? await findSiteRoot(await sourceDirectory(absBuildDir, outputDirectory, "Output folder"), ["."])
+      : await findSiteRoot(absBuildDir, [...OUTPUT_DIRS, "."]);
+  }
+  if (!sourceDir && outputDirectory) {
+    throw new Error(`The output folder "${outputDirectory}" has no index.html after the build. Check Configuration → General → Output folder.`);
   }
   if (!sourceDir) {
     throw new Error(`Static build output must contain an index.html file in one of: ${OUTPUT_DIRS.join(", ")}` +
-      (info.builder === "static" ? ", or the repository root" : ""));
+      (info.builder === "static" ? ", or the repository root" : "") + ". Set the output folder in the project's configuration if it is another one.");
   }
 
   const projectDir = path.resolve("data", "static", slug);

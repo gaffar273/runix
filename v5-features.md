@@ -19,6 +19,7 @@ Status: ⬜ not started · 🟨 in progress · ✅ done
 | 8 | Smaller images (Next.js standalone and others) | ✅ |
 | 9 | Finish v4's untested paths | 🟨 |
 | 10 | Laptop hosting quality of life | ✅ Automatic countdown through Runix and Windows alerts for direct pauses |
+| 11 | Hardening: fairer builds, isolated owners, encrypted secrets, account recovery | 🟨 |
 
 ---
 
@@ -167,3 +168,18 @@ Friction seen, which the items below fix:
 - [x] Start the stack and tunnels when Docker Desktop starts (and document Docker's autostart).
 - [x] Rotate a tunnel token from the dashboard, with a note to refresh it in Cloudflare if exposed.
 - [x] Simple status page: which apps are up, which public links and tunnels are active.
+
+## 11. Hardening
+
+- [x] The proxy ends a request when an app dies while answering, instead of leaving it open.
+- [x] Sign-in limits count per visitor and account, so nobody can lock the owner out. Answers take the
+      same time whether or not the email has an account.
+- [x] Warm serverless requests skip Docker and Postgres.
+- [x] Static files are streamed, with range requests (video seeking) and more file types.
+- [x] [Output folder](docs/deploy/static.md) setting for static sites.
+- [x] Delete a project or [SSH server](docs/start/ssh.md) when the server is gone.
+- [x] [Several builds at once](docs/deploy/builds.md), with CPU and memory limits for all of them together.
+- [x] [Secrets encrypted](docs/architecture.md#secrets) in the database, with the key kept outside it.
+- [x] [Reset codes, account deletion with transfer, expiring CLI logins](docs/accounts.md).
+- [x] [A network per team or account](docs/architecture.md#networks), so apps of others are out of reach.
+- [ ] Run the changed [e2e workflow](.github/workflows/e2e.yml) on GitHub (VM installer, arm64, SSH server).

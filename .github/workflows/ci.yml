@@ -66,8 +66,8 @@ jobs:
           npm run migrate
           npm run migrate
 
-      - name: Check project builds, source paths and variable imports
-        run: node --import tsx --test apps/worker/test/*.test.ts apps/cli/test/*.test.ts apps/api/test/*.test.ts
+      - name: Unit tests (with real Postgres and Docker)
+        run: node --import tsx --test packages/*/test/*.test.ts apps/*/test/*.test.ts
 
       - name: Check automatic Docker Desktop alerts
         run: pwsh -NoProfile -File .github/e2e/desktop.ps1

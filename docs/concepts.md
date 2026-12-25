@@ -17,7 +17,7 @@ The mode sets the URLs Runix generates. [Funnel](start/funnel.md) and [temporary
 
 ## Sharing a Docker engine
 
-Runix labels managed resources by installation. The named Cloudflare connector has a fixed name, so only one install per engine can use it. The Compose stack also uses fixed network names. Docker build cache cleanup is engine-wide.
+Runix labels managed resources by installation. The named Cloudflare connector has a fixed name, so only one install per engine can use it. The Compose stack also uses fixed network names, and all installations share one build container. Docker build cache cleanup is engine-wide.
 
 Images target amd64 and arm64. On a 64-bit Raspberry Pi, plan for at least 4 GB RAM and an SSD. Check that the project's base images support the target architecture.
 

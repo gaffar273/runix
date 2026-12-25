@@ -13,7 +13,7 @@ import { Activity, ArrowLeft, ArrowRight, Cloud, FolderGit2, GitBranch, GitCommi
 import { Catalog, ProjectMark, relativeTime } from "./catalog.jsx";
 import { Teams, manages } from "./teams.jsx";
 import { Navigation } from "./navigation.jsx";
-import { Account, AdminSettings, api, AuthGate, KeySettings, runtimeLogsUrl, useMe } from "./auth.jsx";
+import { Account, AdminSettings, api, AuthGate, deleteWithServer, KeySettings, runtimeLogsUrl, useMe } from "./auth.jsx";
 import { GithubReturn, GithubSettings, RepoPicker, slugify } from "./github.jsx";
 import { parseVariables } from "../../cli/src/env.ts";
 import { NetworkSettings } from "./network.jsx";
@@ -218,7 +218,7 @@ function Config({ project, section }) {
         healthCheckPath: data.health_check_path ?? "",
         memoryLimitMb: data.memory_limit_mb, cpuLimit: data.cpu_limit, pidsLimit: data.pids_limit,
         timeout: data.idle_timeout_sec,
-        install: data.install_command ?? "", build: data.build_command ?? "", start: data.start_command ?? "",
+        install: data.install_command ?? "", build: data.build_command ?? "", start: data.start_command ?? "", output: data.output_directory ?? "",
         root: data.root_directory ?? "", watch: (data.watch_paths ?? []).join("\n"),
         buildInfo: data.build_info,
         vars: Object.entries(data.env_vars).map(([key, value]) => ({ id: ++variableId.current, key, value }))
@@ -233,8 +233,8 @@ function Config({ project, section }) {
     setBusy(true);
     setError("");
     try {
-      await api("/projects/" + project.id, "DELETE");
-      location.hash = "overview";
+      if (await deleteWithServer("/projects/" + project.id)) location.hash = "overview";
+      else setBusy(false);
     } catch (err) { setError(err.message); setBusy(false); }
   }
 
@@ -282,6 +282,7 @@ function Config({ project, section }) {
         changes.rootDirectory = config.root.trim();
         changes.watchPaths = config.watch.split("\n").map(line => line.trim()).filter(Boolean);
       }
+      if (!section && project.deployment_mode === "static") changes.outputDirectory = config.output.trim();
       if (!section && project.deployment_mode === "serverless") changes.idleTimeoutSec = Number(config.timeout);
       await api("/projects/" + project.id + "/config", "PATCH", changes);
       setMessage(!section && project.deployment_mode === "serverless" ? "Saved." : "Saved. Changes apply on the next deployment.");
@@ -366,6 +367,10 @@ function Config({ project, section }) {
         </label>}
         {!compose && <BuildCommandFields config={config} mode={project.deployment_mode} disabled={busy}
           onChange={(name, value) => setConfig({ ...config, [name]: value })} />}
+        {project.deployment_mode === "static" && <label>Output folder<input maxLength="512" spellCheck="false" placeholder="Detect: dist, build, out or public"
+          value={config.output} onChange={event => setConfig({ ...config, output: event.target.value })} />
+          <small className="empty">The folder with the finished site, inside the root directory. For example dist/my-app/browser for Angular.</small>
+        </label>}
       </SettingsSection>}
       {config && project.deployment_mode !== "static" && <SettingsSection id="container-section" title="Container">
         {project.deployment_mode === "serverless" && <label>Idle timeout (seconds)<input type="number" min="1" max="2147483647" required value={config.timeout} onChange={event => setConfig({ ...config, timeout: event.target.value })} /></label>}

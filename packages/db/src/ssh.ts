@@ -7,6 +7,7 @@ import { once } from "node:events";
 import ssh2 from "ssh2";
 import { remoteEngine } from "@runix/shared/engine";
 import { db } from "./client.js";
+import { unseal } from "./secrets.js";
 
 export function serverKey() {
   return ssh2.utils.generateKeyPairSync("ed25519");
@@ -28,7 +29,7 @@ async function connect(server: Server) {
       client.once("close", () => reject(new Error("Connection closed")));
     });
     client.connect({
-      host: server.host, port: server.port, username: server.username, privateKey: server.private_key,
+      host: server.host, port: server.port, username: server.username, privateKey: unseal(server.private_key),
       readyTimeout: 12_000, keepaliveInterval: 10_000, keepaliveCountMax: 3,
       hostVerifier(key: Buffer) {
         const fingerprint = "SHA256:" + createHash("sha256").update(key).digest("base64").replace(/=+$/, "");

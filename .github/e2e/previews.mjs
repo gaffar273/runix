@@ -2,7 +2,7 @@
 // The GitHub App uses a test key and a local fetch stub. No network access to GitHub.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { createHmac, generateKeyPairSync, randomUUID } from "node:crypto";
+import { createHmac, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import { tmpdir } from "node:os";
@@ -16,7 +16,8 @@ import { checkTeams } from "./teams.mjs";
 const dir = await mkdtemp(path.join(tmpdir(), "runix-pr-"));
 const containers = [], children = [];
 const key = randomUUID(), secret = randomUUID();
-const env = { ...process.env, RUNIX_API_KEY: key, GITHUB_WEBHOOK_SECRET: randomUUID(),
+// With an encryption key, the worker encrypts the stored secrets a minute into this run.
+const env = { ...process.env, RUNIX_API_KEY: key, RUNIX_SECRET_KEY: randomBytes(32).toString("hex"), GITHUB_WEBHOOK_SECRET: randomUUID(),
   RUNIX_TUNNEL_NETWORK: "none", RUNIX_CLOUDFLARED_IMAGE: "runix-test-share-" + randomUUID(),
   RUNIX_BASE_DOMAIN: "localhost", RUNIX_MODE: "public", RUNIX_JANITOR_INTERVAL_HOURS: "0",
   GIT_CONFIG_GLOBAL: path.join(dir, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1" };
@@ -225,6 +226,6 @@ try {
     child.kill("SIGTERM");
   })));
   await db?.end();
-  for (const id of containers) docker("rm", "-f", id);
+  for (const id of containers) docker("rm", "-fv", id);
   await rm(dir, { recursive: true, force: true, maxRetries: 5 });
 }

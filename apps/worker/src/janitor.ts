@@ -1,9 +1,11 @@
 import path from "node:path";
+import { removeCompose } from "@runix/shared/compose";
 import { docker } from "@runix/shared/engine";
 import { readdir, rm, stat } from "node:fs/promises";
 import { withServer, db } from "@runix/db";
 import { instanceId, removeContainer, removeImage } from "@runix/shared/container";
-import { RAILPACK_BUILDER } from "./docker.js";
+import { appNetworks, removeNetwork } from "@runix/shared/network";
+import { pruneBuildCache } from "./builder.js";
 
 /** How many inactive successful deployments per project stay available for rollback. */
 const KEEP = Math.max(1, Number(process.env.RUNIX_KEEP_DEPLOYMENTS) || 5);
@@ -63,6 +65,37 @@ async function removeOrphanContainers() {
   }
 }
 
+/**
+ * Compose stacks of projects that no longer exist: they were deleted while their server was away.
+ * Their named volumes stay, because this only knows the project is missing from the database.
+ */
+async function removeOrphanStacks() {
+  const { stdout } = await docker(["ps", "-a", "--filter", "label=runix.compose", "--filter", `label=runix.instance=${instanceId()}`,
+    "--format", '{{.Label "runix.compose"}} {{.Label "runix.deployment"}}']);
+  const stacks = new Map(stdout.split("\n").map(line => line.trim().split(" ")).filter(([project, deployment]) => project && deployment)
+    .map(([project, deployment]) => [deployment, project]));
+  if (!stacks.size) return;
+  const { rows } = await db.query("SELECT id FROM projects WHERE id::text = ANY($1)", [[...stacks.values()]]);
+  for (const [deployment, project] of stacks) {
+    if (rows.some(row => row.id === project)) continue;
+    console.log(`Removing the Compose stack of deleted project ${project}`);
+    await removeCompose(project, deployment).catch(error => console.error("Stack cleanup failed:", error.message));
+  }
+}
+
+/** Networks of owners who have nothing left on this machine. Docker has room for about 30 networks. */
+async function removeUnusedNetworks(serverId: string | null) {
+  const networks = await appNetworks();
+  if (!networks.length) return;
+  const { rows } = await db.query(
+    `SELECT COALESCE(team_id, user_id)::text AS owner FROM projects WHERE server_id IS NOT DISTINCT FROM $1
+     UNION SELECT user_id::text FROM databases WHERE $1::uuid IS NULL`, [serverId]);
+  const used = new Set(rows.map(row => row.owner ?? "server"));
+  for (const { name, owner } of networks) {
+    if (!used.has(owner)) await removeNetwork(name).catch(error => console.error("Network cleanup failed:", error.message));
+  }
+}
+
 async function removeStaleCheckouts() {
   const entries = await readdir(BUILDS_ROOT).catch(() => [] as string[]);
   for (const entry of entries) {
@@ -79,6 +112,9 @@ async function sweep() {
       const projects = await db.query("SELECT id FROM projects WHERE server_id IS NOT DISTINCT FROM $1", [serverId]);
       for (const { id } of projects.rows) await pruneProjectArtifacts(id).catch(error => console.error("Prune failed:", error.message));
       await removeOrphanContainers();
+      await removeOrphanStacks();
+      await removeUnusedNetworks(serverId);
+      await pruneBuildCache();
     }).catch(error => console.error("Server cleanup failed:", error.message));
   }
   await removeStaleCheckouts();
@@ -86,8 +122,6 @@ async function sweep() {
   // Build cache has no labels, so that prune is engine-wide; it only makes later builds slower.
   await docker(["image", "prune", "-f", "--filter", `label=runix.instance=${instanceId()}`]).catch(() => {});
   await docker(["builder", "prune", "-f", "--filter", "until=72h"]).catch(() => {});
-  // Railpack builds on engines with the classic image store keep their cache in this builder.
-  await docker(["buildx", "prune", "-f", "--builder", RAILPACK_BUILDER, "--filter", "until=72h"]).catch(() => {});
 }
 
 export function startJanitor() {

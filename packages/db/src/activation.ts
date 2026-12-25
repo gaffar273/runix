@@ -1,10 +1,12 @@
 import { syncProxy } from "./remote-proxy.js";
-import { docker, remoteEngine } from "@runix/shared/engine";
+import { remoteEngine } from "@runix/shared/engine";
 import { randomUUID } from "node:crypto";
 import type { createRedisClient } from "@runix/queue";
+import { connectNetwork, ensureNetwork } from "@runix/shared/network";
 import { mappedPort, removeContainer, retireContainer, runContainer, waitForReady } from "@runix/shared/container";
 import { db } from "./client.js";
-import { projectEnv } from "./databases.js";
+import { connectLinkedDatabases, projectEnv } from "./databases.js";
+import { sealValues } from "./secrets.js";
 
 type RuntimeConfig = { port: number; env: Record<string, string> };
 type Artifact =
@@ -14,7 +16,8 @@ type Artifact =
       config: { stableAlias: boolean; services: string[]; public: string; healthCheckPath: string | null } };
 
 export class DeploymentError extends Error {
-  constructor(readonly statusCode: number, message: string) { super(message); }
+  /** `code` lets a client react to one particular problem. */
+  constructor(readonly statusCode: number, message: string, readonly code?: string) { super(message); }
 }
 
 async function cleanup(name: string, graceful = false) {
@@ -32,7 +35,7 @@ export async function activateDeployment(redis: ReturnType<typeof createRedisCli
   try {
     await client.query("BEGIN");
     const { rows: [project] } = await client.query(
-      "SELECT slug, server_id, active_deployment_id, compose_pending_id, deployment_mode, env_vars, container_port, health_check_path, memory_limit_mb, cpu_limit, pids_limit FROM projects WHERE id = $1 FOR UPDATE",
+      "SELECT id, user_id, team_id, slug, server_id, active_deployment_id, compose_pending_id, deployment_mode, env_vars, container_port, health_check_path, memory_limit_mb, cpu_limit, pids_limit FROM projects WHERE id = $1 FOR UPDATE",
       [projectId]);
     if (!project) throw new DeploymentError(404, "Project not found");
     if (project.server_id !== (remoteEngine.getStore()?.id ?? null)) throw new Error("Deployment server changed");
@@ -62,6 +65,7 @@ export async function activateDeployment(redis: ReturnType<typeof createRedisCli
       } else {
         candidate = `runix-${project.slug}-${randomUUID()}`;
         const config = { port: project.deployment_mode === "static" ? 8080 : project.container_port, env: await projectEnv(projectId, project.env_vars, client) };
+        await connectLinkedDatabases(project, client);
         await runContainer(candidate, target.image_tag, config.port, config.env, project,
           { labels: { "runix.project": project.slug, "runix.deployment": deploymentId } });
         const port = await mappedPort(candidate, config.port);
@@ -79,17 +83,19 @@ export async function activateDeployment(redis: ReturnType<typeof createRedisCli
     }
     const container = "containerName" in artifact ? artifact : null;
     const staticDir = "staticDir" in artifact ? artifact.staticDir : null;
+    // What the proxy starts a sleeping app with, or what the next Compose release needs to know.
+    const config = !container || !["serverless", "compose"].includes(project.deployment_mode) ? null
+      : "env" in container.config ? { ...container.config, env: await sealValues(container.config.env, client) } : container.config;
     await client.query(
       `UPDATE deployments SET status = 'live', static_dir = $2, container_name = $3, port = $4,
          image_tag = $5, runtime_config = $6, finished_at = COALESCE(finished_at, NOW()), updated_at = NOW()
        WHERE id = $1`,
-      [deploymentId, staticDir, container?.containerName, container?.port, container?.imageTag,
-        ["serverless", "compose"].includes(project.deployment_mode) ? container?.config : null]);
+      [deploymentId, staticDir, container?.containerName, container?.port, container?.imageTag, config]);
     await client.query(`UPDATE projects SET active_deployment_id = $2,
       compose_pending_id = CASE WHEN deployment_mode = 'compose' THEN active_deployment_id END WHERE id = $1`, [projectId, deploymentId]);
     if (project.server_id) {
       if ("compose" in artifact && artifact.config.stableAlias) {
-        await docker(["network", "connect", "--alias", "runix-live-" + projectId + ".invalid", "runix-apps", artifact.containerName]);
+        await connectNetwork(await ensureNetwork(project), artifact.containerName, "runix-live-" + projectId + ".invalid");
       }
       await syncProxy(client);
     } else {

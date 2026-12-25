@@ -3,13 +3,16 @@ import { deployCompose, recoverCompose } from "./compose.js";
 import { hostname } from "node:os";
 import { removeContainer, removeImage } from "@runix/shared/container";
 import { projectUrl } from "@runix/shared/domain";
-import { activateDeployment, db, githubRepo, linkedDatabaseEnv, loadInstanceId, migrate, repoToken, withServer } from "@runix/db";
+import { activateDeployment, checkSecretKey, connectLinkedDatabases, db, encryptSecrets, githubRepo, linkedDatabaseEnv, loadInstanceId, migrate, repoToken, unseal, unsealValues, withServer } from "@runix/db";
 import { createRedisClient, DEPLOY_STREAM, enqueueDeployment, type RedisClient } from "@runix/queue";
 import { cloneRepo } from "./git.js";
 import { sourceDirectory, missingVariables } from "./source.js";
 import { extractUpload } from "./archive.js";
 import path from "node:path";
+import { buildConcurrency, buildHost } from "./builder.js";
+import { claimBuild, STALE_BUILD } from "./claim.js";
 import { buildAndRunContainer } from "./docker.js";
+import { BuildQueue, type Outcome } from "./queue.js";
 import { buildStaticSite, isPlainStaticSite } from "./static.js";
 import { startIdleReaper } from "./reaper.js";
 import { pruneProjectArtifacts, startJanitor } from "./janitor.js";
@@ -21,8 +24,6 @@ const CONSUMER = `${hostname()}-${process.pid}`;
 const BUILD_TIMEOUT_MS = (Number(process.env.RUNIX_BUILD_TIMEOUT_SEC) || 1200) * 1000;
 const MAX_LOG_BYTES = 4 * 1024 * 1024;
 const HEARTBEAT_MS = 5_000;
-// A building deployment whose worker sent no heartbeat for this long belongs to a dead worker.
-const STALE_BUILD = "2 minutes";
 // A delivered message nobody acknowledged for this long is taken over by another worker.
 const RECLAIM_IDLE_MS = 5 * 60_000;
 
@@ -42,9 +43,10 @@ class Shutdown extends Error { constructor() { super("Worker is shutting down");
 class Cancelled extends Error { constructor() { super("Deployment cancelled"); } }
 
 let shuttingDown = false;
-let current: AbortController | null = null;
+const running = new Set<AbortController>();
 
-async function processMessage(redis: RedisClient, messageId: string, deploymentId: string) {
+/** Builds one deployment. "busy" when its project is still building another one: nothing was done then. */
+async function processMessage(redis: RedisClient, messageId: string, deploymentId: string): Promise<Outcome> {
   let buildDir: string | null = null;
   let remoteSite: string | undefined;
   let logBuffer = "";
@@ -57,12 +59,15 @@ async function processMessage(redis: RedisClient, messageId: string, deploymentI
 
   let lineStart = true;
   const appendLog = (chunk: string) => {
-    process.stdout.write(chunk);
-    if (truncated) return;
+    if (!chunk) return;
+    // Builds run side by side: say which one each line of the worker's own log belongs to.
+    const name = `[${deploymentId.slice(0, 8)}] `;
+    process.stdout.write((lineStart ? name : "") + chunk.replace(/\n(?=[^\n])/g, "\n" + name));
     // Docker and Git can split a single line across several writes.
     const timestamp = "[" + new Date().toISOString() + "] ";
-    const prefix = lineStart && chunk && !chunk.startsWith("\n") ? timestamp : "";
-    if (chunk) lineStart = chunk.endsWith("\n");
+    const prefix = lineStart && !chunk.startsWith("\n") ? timestamp : "";
+    lineStart = chunk.endsWith("\n");
+    if (truncated) return;
     chunk = prefix + chunk.replace(/\n(?=[^\n])/g, "\n" + timestamp);
     logBytes += Buffer.byteLength(chunk);
     if (logBytes > MAX_LOG_BYTES) {
@@ -107,17 +112,17 @@ async function processMessage(redis: RedisClient, messageId: string, deploymentI
   try {
     const { rows: [project] } = await db.query(
       `SELECT d.id, d.project_id, d.commit_sha, d.status, d.source_archive, p.user_id,
-              p.root_directory, p.server_id, s.domain, s.https, s.http_port, p.slug, p.repo_url, p.branch, p.deployment_mode, p.container_port, p.health_check_path,
+              p.user_id, p.team_id, p.root_directory, p.server_id, s.domain, s.https, s.http_port, p.slug, p.repo_url, p.branch, p.deployment_mode, p.container_port, p.health_check_path,
               p.env_vars, p.memory_limit_mb, p.cpu_limit, p.pids_limit,
               p.compose_service, p.compose_auto_port, p.compose_template, p.compose_secret,
-              p.install_command, p.build_command, p.start_command
+              p.install_command, p.build_command, p.start_command, p.output_directory
        FROM deployments d JOIN projects p ON d.project_id = p.id LEFT JOIN servers s ON s.id=p.server_id
        WHERE d.id = $1`,
       [deploymentId]
     );
     if (!project) {
       console.warn(`Deployment ${deploymentId} not found in DB, skipping.`);
-      return;
+      return "done";
     }
 
     // A burst of pushes only needs its newest commit built.
@@ -131,17 +136,18 @@ async function processMessage(redis: RedisClient, messageId: string, deploymentI
       [deploymentId]);
     if (superseded.rowCount) {
       console.log(`Deployment ${deploymentId} superseded by a newer one`);
-      return;
+      return "done";
     }
 
-    const claim = await db.query(
-      `UPDATE deployments SET status = 'building', started_at = NOW(), updated_at = NOW()
-       WHERE id = $1 AND status = 'queued'`,
-      [deploymentId]
-    );
-    if (!claim.rowCount) return;
+    const claim = await claimBuild(deploymentId);
+    if (claim === "busy") acknowledge = false;
+    if (claim !== "claimed") return claim;
     claimed = true;
-    current = controller;
+    if (project.compose_secret) project.compose_secret = unseal(project.compose_secret);
+    running.add(controller);
+    // The signal can arrive while this build is being claimed.
+    if (shuttingDown) controller.abort(new Shutdown());
+    controller.signal.throwIfAborted();
     console.log("Building deployment:", deploymentId);
 
     if (project.compose_template) {
@@ -180,12 +186,13 @@ async function processMessage(redis: RedisClient, messageId: string, deploymentI
     if (project.root_directory) appendLog("Root directory: " + project.root_directory + "\n");
     // Linked databases add their connection URLs (by name only in the log: the values are secrets).
     const linked = await linkedDatabaseEnv(project.project_id);
+    await connectLinkedDatabases({ ...project, id: project.project_id });
     const overridden = Object.keys(linked).filter(name => project.env_vars?.[name] !== undefined);
     if (Object.keys(linked).length) {
       appendLog(`Linked databases provide: ${Object.keys(linked).join(", ")}` +
         (overridden.length ? ` (replacing the project's own ${overridden.join(", ")})` : "") + "\n");
     }
-    const envVars: Record<string, string> = { ...project.env_vars ?? {}, ...linked };
+    const envVars: Record<string, string> = { ...unsealValues(project.env_vars), ...linked };
     const missing = await missingVariables(checkout, envVars).catch(() => []);
     // Publish warnings before activation. A CLI following logs stops polling as soon as it sees "live".
     if (missing.length) {
@@ -198,7 +205,7 @@ async function processMessage(redis: RedisClient, messageId: string, deploymentI
     if (project.deployment_mode === "compose") {
       await withServer(project.server_id, () => deployCompose(redis, project, checkout, options));
       appendLog(`\nLIVE AT: ${projectUrl(project.slug, project)}\n`);
-      return;
+      return "done";
     }
     if (project.deployment_mode !== "static" && await isPlainStaticSite(checkout, commands)) {
       // Activation, routing and rollback all read the project's mode, so the switch is saved.
@@ -210,7 +217,7 @@ async function processMessage(redis: RedisClient, messageId: string, deploymentI
     await withServer(project.server_id, async () => {
       if (project.server_id) appendLog("Using remote Docker over SSH for " + project.domain + "\n");
       const site = project.deployment_mode === "static"
-        ? await buildStaticSite(project.slug, deploymentId, checkout, options) : null;
+        ? await buildStaticSite(project.slug, deploymentId, checkout, { ...options, outputDirectory: project.output_directory }) : null;
       if (project.server_id) remoteSite = site?.staticDir;
       const deployed = site && !project.server_id
         ? { type: "static" as const, ...site }
@@ -218,7 +225,7 @@ async function processMessage(redis: RedisClient, messageId: string, deploymentI
             type: "server" as const,
             ...await buildAndRunContainer(project.slug, deploymentId, site?.staticDir ?? checkout, {
               ...options, staticInfo: site?.info,
-              limits: project,
+              project,
               containerPort: site ? 8080 : project.container_port,
               healthCheckPath: project.health_check_path,
             }),
@@ -279,7 +286,7 @@ async function processMessage(redis: RedisClient, messageId: string, deploymentI
       throw err;
     }
   } finally {
-    current = null;
+    running.delete(controller);
     clearInterval(flushTimer);
     clearInterval(heartbeat);
     clearTimeout(timeout);
@@ -294,6 +301,7 @@ async function processMessage(redis: RedisClient, messageId: string, deploymentI
     // Ack once handled (even failed) so it is not retried; failures are recorded in Postgres.
     if (acknowledge) await redis.xAck(DEPLOY_STREAM, GROUP, messageId);
   }
+  return "done";
 }
 
 /** Repairs state left by a worker that crashed or lost power. Safe to run with several workers. */
@@ -323,8 +331,19 @@ async function recover(redis: RedisClient) {
 async function startWorker() {
   await migrate();
   await loadInstanceId();
+  await checkSecretKey();
+  if (!process.env.RUNIX_SECRET_KEY) console.warn("RUNIX_SECRET_KEY is not set: secrets are stored in the database as plain text");
+  // An update restarts the worker last. Services of the previous version that are still stopping
+  // could not read encrypted values, so give them a minute.
+  setTimeout(() => {
+    encryptSecrets().then(rows => { if (rows) console.log(`Encrypted the secrets of ${rows} database rows`); })
+      .catch(error => console.error("Could not encrypt stored secrets:", error.message));
+  }, 60_000).unref();
   const redis = createRedisClient();
   await redis.connect();
+  // Waiting for the next message blocks a connection, and running builds need theirs meanwhile.
+  const reader = createRedisClient();
+  await reader.connect();
 
   try {
     await redis.xGroupCreate(DEPLOY_STREAM, GROUP, "0", { MKSTREAM: true });
@@ -335,7 +354,12 @@ async function startWorker() {
   await startIdleReaper();
   startJanitor();
   startDatabaseJobs();
-  console.log(`Worker ${CONSUMER} listening for deployments...`);
+  const limit = buildConcurrency(await buildHost().catch(error => {
+    console.warn("Could not read the Docker host's size, building one project at a time:", (error as Error).message);
+    return null;
+  }));
+  const queue = new BuildQueue(limit, job => processMessage(redis, job.id, job.deploymentId));
+  console.log(`Worker ${CONSUMER} listening for deployments (up to ${limit} build${limit === 1 ? "" : "s"} at a time)...`);
 
   let lastRecovery = 0;
   while (!shuttingDown) {
@@ -346,13 +370,16 @@ async function startWorker() {
         messages = await recover(redis);
       }
       if (!messages.length) {
-        const response = await redis.xReadGroup(GROUP, CONSUMER, { key: DEPLOY_STREAM, id: ">" }, { COUNT: 1, BLOCK: 5000 });
+        if (!queue.free) {
+          await queue.change(5000);
+          continue;
+        }
+        const response = await reader.xReadGroup(GROUP, CONSUMER, { key: DEPLOY_STREAM, id: ">" },
+          { COUNT: 1, BLOCK: queue.idle ? 5000 : 1000 });
         messages = response?.flatMap(stream => stream.messages) ?? [];
       }
-      for (const message of messages) {
-        if (shuttingDown) break;
-        await processMessage(redis, message.id, message.message.deploymentId);
-      }
+      for (const { id, message } of messages) queue.add({ id, deploymentId: message.deploymentId });
+      queue.pump();
     } catch (error) {
       if (shuttingDown) break;
       // Redis or Postgres is down: wait instead of spinning, then carry on.
@@ -361,7 +388,13 @@ async function startWorker() {
     }
   }
 
+  // Deployments this process took but never started go back for the next worker.
+  for (const { id, deploymentId } of await queue.stop()) {
+    await enqueueDeployment(redis, deploymentId).then(() => redis.xAck(DEPLOY_STREAM, GROUP, id))
+      .catch(error => console.error("Could not hand back a deployment:", (error as Error).message));
+  }
   console.log("Worker stopped.");
+  await reader.quit().catch(() => {});
   await redis.quit().catch(() => {});
   await db.end().catch(() => {});
   process.exit(0);
@@ -372,7 +405,7 @@ for (const signal of ["SIGTERM", "SIGINT"] as const) {
     if (shuttingDown) process.exit(1);
     console.log(`${signal} received: stopping after the current step...`);
     shuttingDown = true;
-    current?.abort(new Shutdown());
+    for (const controller of running) controller.abort(new Shutdown());
   });
 }
 

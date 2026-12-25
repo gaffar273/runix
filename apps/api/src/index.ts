@@ -1,29 +1,28 @@
 import { randomBytes } from "node:crypto";
-import { removeCompose, templates } from "@runix/shared/compose";
+import { templates } from "@runix/shared/compose";
+import { deleteProject } from "./delete-project.js";
 import { registerTeams, teamAccess } from "./teams.js";
 import { registerServers } from "./servers.js";
+import { TRUSTED_PROXIES } from "./throttle.js";
 import { registerMetrics } from "./metrics.js";
 import { registerRuntimeLogs } from "./runtime-logs.js";
 import { registerProjectLogs } from "./project-logs.js";
 import { canAccessProject, checkUserLimits, registerAuth, USER_LIMITS } from "./auth.js";
 import fastify, { type FastifyError } from "fastify";
-import path from "node:path";
-import { rm } from "node:fs/promises";
-import { removeContainer, removeImage } from "@runix/shared/container";
-import { domainKey, projectUrl } from "@runix/shared/domain";
+import { projectUrl } from "@runix/shared/domain";
 import { registerDomains } from "./domains.js";
 import { linkedVariable, registerDatabases, resumeDatabases } from "./databases.js";
 import { ensureTunnel, registerTunnel } from "./tunnel.js";
-import { reconcileFunnels, registerFunnels, startFunnels } from "./funnel.js";
+import { registerFunnels, startFunnels } from "./funnel.js";
 import { startPreviewJobs } from "./previews.js";
 import { registerGithub } from "./github.js";
-import { registerUploads, UPLOADS_ROOT } from "./uploads.js";
-import { activateDeployment, db, DeploymentError, GithubError, githubRepo, loadInstanceId, migrate, syncProxy, withServer } from "@runix/db";
-import { createRedisClient, enqueueDeployment, logKey } from "@runix/queue";
+import { registerUploads } from "./uploads.js";
+import { activateDeployment, checkSecretKey, db, DeploymentError, GithubError, githubRepo, loadInstanceId, migrate, seal, sealValues, unsealValues, withServer } from "@runix/db";
+import { createRedisClient, enqueueDeployment } from "@runix/queue";
 import { sourcePath } from "@runix/shared/source";
 import { registerNetwork, prepareNetwork } from "./network.js";
 import { registerHosting } from "./hosting.js";
-import { registerShares, reconcileShares, withoutShare } from "./share.js";
+import { registerShares, reconcileShares } from "./share.js";
 
 const pathSchema = { type: "string", maxLength: 512, pattern: sourcePath.source };
 const sourceSchema = {
@@ -42,7 +41,7 @@ const uuidParams = { type: "object", properties: { id: { type: "string", format:
 const redis = createRedisClient();
 
 // EventSource credentials travel in the query string. Only log the path.
-const app = fastify({ logger: { serializers: {
+const app = fastify({ trustProxy: TRUSTED_PROXIES, logger: { serializers: {
   req: req => ({ method: req.method, url: req.url?.split("?")[0] })
 } } });
 registerAuth(app);
@@ -62,7 +61,7 @@ registerDatabases(app);
 registerServers(app);
 
 app.setErrorHandler((error: FastifyError, req, reply) => {
-  if (error instanceof DeploymentError) return reply.code(error.statusCode).send({ error: error.message });
+  if (error instanceof DeploymentError) return reply.code(error.statusCode).send({ error: error.message, code: error.code });
   if (error instanceof GithubError) return reply.code(error.status === 409 ? 409 : 502).send({ error: error.message });
   // Postgres: invalid input / foreign key / check constraint are the caller's mistake.
   const code = (error as { code?: string }).code;
@@ -124,13 +123,17 @@ app.get("/deployments", async (req) => {
   return result.rows;
 });
 
+/** Its owner sees a project's variables; only the database keeps them encrypted. */
+const configView = <T extends { env_vars: Record<string, string> }>(row: T | undefined) =>
+  row && { ...row, env_vars: unsealValues(row.env_vars) };
+
 app.get<{ Params: { id: string } }>("/projects/:id/config", { schema: { params: uuidParams } }, async (req, reply) => {
   const result = await db.query(
     `SELECT root_directory, watch_paths, previews_enabled, env_vars, compose_service, compose_auto_port, container_port, health_check_path, idle_timeout_sec, memory_limit_mb, cpu_limit, pids_limit,
-            install_command, build_command, start_command, build_info
+            install_command, build_command, start_command, output_directory, build_info
      FROM projects WHERE id = $1`, [req.params.id]);
   reply.header("Cache-Control", "no-store");
-  return result.rows[0] ?? reply.code(404).send({ error: "Project not found" });
+  return configView(result.rows[0]) ?? reply.code(404).send({ error: "Project not found" });
 });
 
 app.get<{ Params: { id: string } }>("/projects/:id/env", { schema: { params: uuidParams } }, async (req, reply) => {
@@ -151,7 +154,7 @@ app.patch<{ Params: { id: string }; Body: { set?: Record<string, string>; unset?
   const linked = await linkedVariable(req.params.id, [...Object.keys(set), ...unset]);
   if (linked) return reply.code(409).send({ error: linked });
   await db.query("UPDATE projects SET env_vars = (env_vars || $2::jsonb) - $3::text[] WHERE id=$1",
-    [req.params.id, JSON.stringify(set), unset]);
+    [req.params.id, JSON.stringify(await sealValues(set)), unset]);
   return reply.code(204).send();
 });
 
@@ -224,7 +227,7 @@ app.post("/projects", { schema: { body: {
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
      ON CONFLICT (slug) DO NOTHING RETURNING *`,
     [name, slug, (repoUrl ?? "").trim(), branch ?? "main", deploymentMode ?? "server", idleTimeoutSec ?? 300, memoryLimitMb, cpuLimit, pidsLimit,
-      req.caller.id, serverId, template?.service ?? (composeService || null), template?.id, template && randomBytes(48).toString("hex"),
+      req.caller.id, serverId, template?.service ?? (composeService || null), template?.id, template && await seal(randomBytes(48).toString("hex")),
       template?.port ?? containerPort ?? 3000, compose && !template && !containerPort, teamId, rootDirectory, watchPaths]
   );
 
@@ -237,7 +240,7 @@ app.patch<{
   Params: { id: string };
   Body: { rootDirectory?: string; watchPaths?: string[]; previewsEnabled?: boolean; memoryLimitMb?: number; cpuLimit?: number; pidsLimit?: number; idleTimeoutSec?: number; containerPort?: number | null; composeService?: string;
     envVars?: Record<string, string>; healthCheckPath?: string | null;
-    installCommand?: string; buildCommand?: string; startCommand?: string };
+    installCommand?: string; buildCommand?: string; startCommand?: string; outputDirectory?: string };
 }>("/projects/:id/config", {
   schema: {
     body: {
@@ -254,6 +257,8 @@ app.patch<{
         installCommand: { type: "string", pattern: "^[^\\r\\n\\u0000]*$", maxLength: 2000 },
         buildCommand: { type: "string", pattern: "^[^\\r\\n\\u0000]*$", maxLength: 2000 },
         startCommand: { type: "string", pattern: "^[^\\r\\n\\u0000]*$", maxLength: 2000 },
+        // Empty: look for the site in dist, build, out and public.
+        outputDirectory: { anyOf: [{ const: "" }, pathSchema] },
         envVars: {
           type: "object",
           nullable: true,
@@ -286,6 +291,7 @@ app.patch<{
   const res = await db.query(
     `WITH changed AS (UPDATE projects
      SET
+       output_directory = COALESCE($17, output_directory),
        root_directory = COALESCE($15, root_directory),
        watch_paths = COALESCE($16::text[], watch_paths),
        previews_enabled = COALESCE($14, previews_enabled),
@@ -302,17 +308,17 @@ app.patch<{
        start_command = CASE WHEN $11::text IS NULL THEN start_command ELSE NULLIF(btrim($11), '') END
      WHERE id = $3
      RETURNING id, slug, root_directory, watch_paths, previews_enabled, compose_service, compose_auto_port, container_port, health_check_path, env_vars, idle_timeout_sec, memory_limit_mb, cpu_limit, pids_limit,
-               install_command, build_command, start_command),
+               install_command, build_command, start_command, output_directory),
      disabled AS (DELETE FROM preview_pulls WHERE project_id IN (SELECT id FROM changed WHERE NOT previews_enabled))
      SELECT * FROM changed`,
-    [containerPort ?? null, envVars ? JSON.stringify(envVars) : null, id, idleTimeoutSec ?? null, memoryLimitMb, cpuLimit, pidsLimit,
-      healthCheckPath ?? null, installCommand ?? null, buildCommand ?? null, startCommand ?? null, composeService, containerPort !== undefined, req.body.previewsEnabled, req.body.rootDirectory, req.body.watchPaths]
+    [containerPort ?? null, envVars ? JSON.stringify(await sealValues(envVars)) : null, id, idleTimeoutSec ?? null, memoryLimitMb, cpuLimit, pidsLimit,
+      healthCheckPath ?? null, installCommand ?? null, buildCommand ?? null, startCommand ?? null, composeService, containerPort !== undefined, req.body.previewsEnabled, req.body.rootDirectory, req.body.watchPaths, req.body.outputDirectory]
   );
 
   if (!res.rows[0]) {
     return reply.code(404).send({ error: "Project not found" });
   }
-  return res.rows[0];
+  return configView(res.rows[0]);
 });
 
 app.post<{ Body: { projectId: string } }>("/deployments", { schema: { body: {
@@ -352,81 +358,11 @@ app.post<{ Params: { id: string } }>("/deployments/:id/cancel", { schema: { para
   return reply.code(409).send({ error: `Deployment already ${exists.rows[0].status}` });
 });
 
-app.delete<{ Params: { id: string } }>("/projects/:id", { schema: { params: uuidParams } }, async (req, reply) => {
-  if (!await deleteProject(req.params.id)) return reply.code(404).send({ error: "Project not found" });
+const forceQuery = { type: "object", properties: { force: { type: "boolean" } } };
+app.delete<{ Params: { id: string }; Querystring: { force?: boolean } }>("/projects/:id", { schema: { params: uuidParams, querystring: forceQuery } }, async (req, reply) => {
+  if (!await deleteProject(redis, req.params.id, { force: req.query.force })) return reply.code(404).send({ error: "Project not found" });
   return reply.code(204).send();
 });
-
-async function deleteProject(id: string, retiringPreview = false) {
-  const { rows: [target] } = await db.query("SELECT server_id FROM projects WHERE id=$1", [id]);
-  return withoutShare(id, () => withServer(target?.server_id, async () => {
-    const client = await db.connect();
-    let removed;
-    try {
-      await client.query("BEGIN");
-      const { rows: [project] } = await client.query("SELECT slug, deployment_mode, preview_number, preview_parent_id FROM projects WHERE id = $1 FOR UPDATE", [id]);
-      // A reopen can win the race between the cleanup scan and this row lock.
-      const stillOpen = retiringPreview && project?.preview_number && (await client.query(
-        "SELECT 1 FROM preview_pulls WHERE project_id=$1 AND number=$2 AND NOT closed",
-        [project.preview_parent_id, project.preview_number])).rowCount;
-      if (!project || (retiringPreview && (!project.preview_number || stillOpen))) {
-        await client.query("ROLLBACK");
-        return false;
-      }
-      if (retiringPreview) {
-        // Also stop builds when the parent was deleted or previews were disabled.
-        await client.query(
-          `UPDATE deployments SET status='cancelled', error_message='Preview removed',
-             finished_at=CASE WHEN status='queued' THEN NOW() END
-           WHERE project_id=$1 AND status IN ('queued','building')`, [id]);
-        const running = await client.query(
-          `SELECT 1 FROM deployments WHERE project_id=$1 AND status='cancelled'
-             AND finished_at IS NULL AND updated_at > NOW()-interval '2 minutes'`, [id]);
-        if (running.rowCount) {
-          await client.query("COMMIT");
-          return false;
-        }
-      }
-      if (project.deployment_mode === "compose") {
-        const { rows: [lock] } = await client.query("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS held", [id]);
-        if (!lock.held) throw new DeploymentError(409, "Wait for the Compose deployment to finish or cancel it before deleting.");
-        await removeCompose(id);
-      }
-      const artifacts = await client.query(
-        "SELECT container_name, image_tag FROM deployments WHERE project_id = $1", [id]);
-      const domains = await client.query(
-        "SELECT hostname FROM domains WHERE project_id = $1 UNION SELECT hostname FROM funnels WHERE project_id = $1 AND hostname IS NOT NULL",
-        [id]);
-      // Running builds notice the missing project when they try to go live and clean up after themselves.
-      await client.query("UPDATE projects SET active_deployment_id = NULL WHERE id = $1", [id]);
-      await client.query("DELETE FROM projects WHERE id = $1", [id]);
-      if (target?.server_id) await syncProxy(client);
-      await client.query("COMMIT");
-      removed = { slug: project.slug as string, artifacts: artifacts.rows,
-        domainKeys: domains.rows.map(row => domainKey(row.hostname)) };
-    } catch (error) {
-      await client.query("ROLLBACK").catch(() => {});
-      throw error;
-    } finally {
-      client.release();
-    }
-
-    await redis.del([logKey(id, "access"), logKey(id, "proxy"),
-      `runix:route:${removed.slug}`, `runix:switch:${removed.slug}`, `runix:last_active:${removed.slug}`,
-      `runix:metrics:req:${removed.slug}`, `runix:metrics:err:${removed.slug}`, `runix:metrics:latency:${removed.slug}`, ...removed.domainKeys]).catch(() => {});
-    for (const { container_name, image_tag } of removed.artifacts) {
-      if (container_name) await removeContainer(container_name).catch(() => {});
-      if (image_tag) await removeImage(image_tag);
-    }
-    const staticRoot = path.resolve("data", "static");
-    const staticDir = path.resolve(staticRoot, removed.slug);
-    if (path.dirname(staticDir) === staticRoot) await rm(staticDir, { recursive: true, force: true }).catch(() => {});
-    await rm(path.join(UPLOADS_ROOT, id), { recursive: true, force: true }).catch(() => {});
-    // Its Funnel node (if any) leaves the tailnet; the row went with the project.
-    reconcileFunnels(redis).catch(() => {});
-    return true;
-  }));
-}
 
 app.get<{ Params: { id: string } }>("/deployments/:id", { schema: { params: uuidParams } }, async (req, reply) => {
   const { id } = req.params;
@@ -464,6 +400,7 @@ app.get<{ Params: { id: string } }>("/deployments/:id/logs", { schema: { params:
 async function start() {
   if (!standby) await migrate();
   const instance = await loadInstanceId();
+  await checkSecretKey();
   await redis.connect();
   // The temporary HTTP listener shares the database, never the maintenance jobs.
   if (!standby) {
@@ -472,7 +409,7 @@ async function start() {
     startFunnels(redis);
     reconcileShares();
     setInterval(reconcileShares, 60_000).unref();
-    startPreviewJobs(id => deleteProject(id, true), app.log);
+    startPreviewJobs((id, force) => deleteProject(redis, id, { preview: true, force }), app.log);
     resumeDatabases(message => app.log.info(message)).catch(error => app.log.error(error, "Could not resume database provisioning"));
   }
   // systemd holds the listening socket across restarts. Fastify forwards Node's fd option.

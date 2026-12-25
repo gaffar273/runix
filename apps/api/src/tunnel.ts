@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { FastifyInstance } from "fastify";
-import { db } from "@runix/db";
+import { db, readSecretSetting, saveSecretSetting } from "@runix/db";
 import { dockerEnv, instanceId } from "@runix/shared/container";
 import { baseDomain, runixMode } from "@runix/shared/domain";
 import { requireAdmin } from "./auth.js";
@@ -38,8 +38,8 @@ export function parseTunnelToken(token: string): TunnelToken {
 }
 
 async function savedToken(): Promise<string | null> {
-  const { rows: [row] } = await db.query("SELECT value FROM settings WHERE key = 'tunnel'");
-  return typeof row?.value?.token === "string" ? row.value.token : null;
+  const saved = await readSecretSetting<{ token?: unknown }>("tunnel");
+  return typeof saved?.token === "string" ? saved.token : null;
 }
 
 /** The tunnel's id, for the CNAME target of custom domains (<id>.cfargotunnel.com). */
@@ -132,9 +132,7 @@ export function registerTunnel(app: FastifyInstance) {
     } catch (error) {
       return reply.code(400).send({ error: (error as Error).message });
     }
-    await db.query(
-      `INSERT INTO settings (key, value) VALUES ('tunnel', $1)
-       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`, [JSON.stringify({ token })]);
+    await saveSecretSetting("tunnel", { token });
     await startConnector(token);
     return reply.code(201).send({ id: parsed.tunnelId });
   });

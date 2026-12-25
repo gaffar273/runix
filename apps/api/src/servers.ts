@@ -1,7 +1,8 @@
 import type { FastifyInstance } from "fastify";
-import { checkServer, db, removeServer, serverKey } from "@runix/db";
+import { checkServer, db, removeServer, seal, serverKey } from "@runix/db";
 import { normalizeCustomDomain } from "@runix/shared/domain";
 import { requireAdmin } from "./auth.js";
+import { SERVER_UNREACHABLE } from "./delete-project.js";
 
 const params = { type: "object", properties: { id: { type: "string", format: "uuid" } } };
 type Input = { name: string; host: string; port?: number; username: string; fingerprint: string; domain: string; https?: boolean; httpPort?: number };
@@ -38,7 +39,7 @@ export function registerServers(app: FastifyInstance) {
     const { rows: [row] } = await db.query(
       `INSERT INTO servers (name,host,port,username,fingerprint,domain,https,public_key,private_key,http_port)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING RETURNING id, public_key`,
-      [name.trim(), host.toLowerCase(), port, username, fingerprint, domain, https, key.public.trim(), key.private, https ? 80 : httpPort]);
+      [name.trim(), host.toLowerCase(), port, username, fingerprint, domain, https, key.public.trim(), await seal(key.private), https ? 80 : httpPort]);
     if (!row) return reply.code(409).send({ error: "That name, SSH address or domain is already in use." });
     return reply.code(201).send(row);
   });
@@ -52,13 +53,14 @@ export function registerServers(app: FastifyInstance) {
     return { ok: true };
   });
 
-  app.delete<{ Params: { id: string } }>("/servers/:id", { schema: { params } }, async (req, reply) => {
+  app.delete<{ Params: { id: string }; Querystring: { force?: boolean } }>("/servers/:id", { schema: { params,
+    querystring: { type: "object", properties: { force: { type: "boolean" } } } } }, async (req, reply) => {
     if (!requireAdmin(req, reply)) return;
     const { id } = req.params;
     try {
-      if (!await removeServer(id)) return reply.code(409).send({ error: "Server missing or still assigned to projects." });
+      if (!await removeServer(id, req.query.force)) return reply.code(409).send({ error: "Server missing or still assigned to projects. Delete its projects first." });
     } catch (error) {
-      return reply.code(502).send({ error: "Could not remove the remote proxy. " + (error as Error).message });
+      return reply.code(502).send({ error: "Could not remove the remote proxy. " + (error as Error).message, code: SERVER_UNREACHABLE });
     }
     return reply.code(204).send();
   });

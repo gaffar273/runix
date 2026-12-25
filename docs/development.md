@@ -36,6 +36,14 @@ node .github/e2e/start.mjs source --shell-only --cli
 
 The first line of the test reports the host platform and architecture, Pi model when available, and Docker platform and version. Keep that line and the passing results together. The `source` tag (or `--current` for a different local build tag) checks the Caddy origins with simulated provider headers. With `--cli`, the test uses a temporary CLI home to deploy a static app and reads it through Caddy before and after restart and a domain change. The Linux arm64 CI runner also exercises this path. Record Mac and Pi results only after running on those devices.
 
+## Run the unit tests
+
+```sh
+node --import tsx --test packages/*/test/*.test.ts apps/*/test/*.test.ts
+```
+
+Set `DATABASE_URL` to a PostgreSQL server where the user may create databases. Each file creates a database of its own and drops it afterwards. Without it the tests that need PostgreSQL are skipped, and so are the network tests when Docker is not running. Your `.env` is not read.
+
 ## Check v5 project features
 
 Run `npm run build`, then `node .github/e2e/previews.mjs`. The test starts isolated PostgreSQL, Redis, API, worker and proxy processes. It checks signed GitHub pushes, subfolder deployments, CLI profiles, variable import, team permissions and quick-link restarts. Network-disabled containers simulate Cloudflare and Tailscale. The tests cover named tunnel token replacement, Funnel routing and cleanup without publishing an app.

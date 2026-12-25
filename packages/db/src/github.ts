@@ -1,5 +1,6 @@
 import { createSign } from "node:crypto";
 import { db } from "./client.js";
+import { readSecretSetting, saveSecretSetting } from "./secrets.js";
 
 /** The GitHub App this Runix instance created from the dashboard (GitHub's manifest flow). */
 export type GithubApp = {
@@ -27,16 +28,13 @@ let cached: { app: GithubApp | null; at: number } | null = null;
 
 export async function getGithubApp(): Promise<GithubApp | null> {
   if (cached && Date.now() - cached.at < 30_000) return cached.app;
-  const { rows: [row] } = await db.query("SELECT value FROM settings WHERE key = 'github_app'");
-  cached = { app: row?.value ?? null, at: Date.now() };
+  cached = { app: await readSecretSetting<GithubApp>("github_app"), at: Date.now() };
   return cached.app;
 }
 
 export async function saveGithubApp(app: GithubApp | null) {
   if (app) {
-    await db.query(
-      `INSERT INTO settings (key, value) VALUES ('github_app', $1)
-       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`, [JSON.stringify(app)]);
+    await saveSecretSetting("github_app", app);
   } else {
     await db.query("DELETE FROM settings WHERE key = 'github_app'");
     await db.query("DELETE FROM github_installations");

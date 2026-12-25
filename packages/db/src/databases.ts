@@ -2,12 +2,14 @@ import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import type { PoolClient } from "pg";
-import { dockerEnv, dockerError, ensureAppNetwork, instanceId } from "@runix/shared/container";
+import { dockerEnv, dockerError, instanceId } from "@runix/shared/container";
+import { connectNetwork, ensureNetwork, networksOf, type Owner } from "@runix/shared/network";
 import { db } from "./client.js";
+import { unseal, unsealValues } from "./secrets.js";
 
 /**
- * One-click databases: each is a container on runix-apps (so linked apps reach it by name) with a
- * named volume for its data. Both carry this install's label (runix.instance) and
+ * One-click databases: each is a container on its owner's network, and on the networks of linked
+ * projects of others (so linked apps reach it by name), with a named volume for its data. Both carry this install's label (runix.instance) and
  * runix.system=database, never runix.managed, so the janitor's orphan sweep leaves them alone.
  * Credentials reach containers through the Docker CLI's environment, never its arguments.
  */
@@ -20,6 +22,11 @@ export type DatabaseRow = {
   container_name: string; volume_name: string; db_name: string; username: string; password: string;
   memory_limit_mb: number; public: boolean; public_port: number | null;
 };
+
+/** A row of the databases table with its password in plain text, for the functions below. */
+export function openDatabase<T extends { password: string }>(row: T): T {
+  return { ...row, password: unseal(row.password) };
+}
 
 type EngineSpec = {
   label: string;
@@ -116,7 +123,7 @@ export function databaseNames(id: string) {
   return { container: name, volume: `${name}-data` };
 }
 
-/** What a linked app reads: the database's address on runix-apps. */
+/** What a linked app reads: the database's address on their common network. */
 export function internalUrl(d: DatabaseRow) {
   return ENGINES[d.engine].url(d, d.container_name, ENGINES[d.engine].port);
 }
@@ -138,13 +145,42 @@ export function redact(text: string, d: Pick<DatabaseRow, "password">) {
 export async function linkedDatabaseEnv(projectId: string, client: Pick<PoolClient, "query"> = db) {
   const { rows } = await client.query(
     `SELECT l.env_var, d.* FROM database_links l JOIN databases d ON d.id = l.database_id WHERE l.project_id = $1`, [projectId]);
-  return Object.fromEntries(rows.map(row => [row.env_var as string, internalUrl(row as DatabaseRow)]));
+  return Object.fromEntries(rows.map(row => [row.env_var as string, internalUrl(openDatabase(row as DatabaseRow))]));
 }
 
-/** A project's runtime environment: its own variables, then its linked databases. */
+/** A project's runtime environment: its own variables (as stored), then its linked databases. */
 export async function projectEnv(projectId: string, envVars: Record<string, string> | null,
   client: Pick<PoolClient, "query"> = db) {
-  return { ...envVars ?? {}, ...await linkedDatabaseEnv(projectId, client) };
+  return { ...unsealValues(envVars), ...await linkedDatabaseEnv(projectId, client) };
+}
+
+/**
+ * Puts the databases linked to a project on its network, before its containers start. A database
+ * may belong to someone else (a member of the project's team), or date from before owners had
+ * their own networks.
+ */
+export async function connectLinkedDatabases(project: Owner & { id: string }, client: Pick<PoolClient, "query"> = db) {
+  const { rows } = await client.query(
+    "SELECT d.name, d.container_name FROM database_links l JOIN databases d ON d.id = l.database_id WHERE l.project_id = $1", [project.id]);
+  if (!rows.length) return;
+  const network = await ensureNetwork(project);
+  for (const { name, container_name } of rows) {
+    await connectNetwork(network, container_name).catch(error =>
+      console.warn(`Could not connect the database ${name} to a linked project: ${dockerError(error) || error.message}`));
+  }
+}
+
+/** The networks of the projects a database is linked to, and those their containers still run on. */
+async function linkedNetworks(databaseId: string) {
+  const { rows } = await db.query(
+    `SELECT p.user_id, p.team_id, d.container_name FROM database_links l JOIN projects p ON p.id = l.project_id
+     LEFT JOIN deployments d ON d.id = p.active_deployment_id WHERE l.database_id = $1`, [databaseId]);
+  const networks = new Set<string>();
+  for (const row of rows) {
+    networks.add(await ensureNetwork(row));
+    if (row.container_name) for (const name of await networksOf(row.container_name)) networks.add(name);
+  }
+  return networks;
 }
 
 /** Runs a script in the database container through `sh -c`; stdin/stdout can be streamed. */
@@ -217,7 +253,7 @@ export function ownLabels(d: Pick<DatabaseRow, "id">) {
 export async function startDatabaseContainer(d: DatabaseRow, log: (message: string) => void = () => {}) {
   const spec = ENGINES[d.engine];
   const image = spec.image(d.version);
-  await ensureAppNetwork();
+  const network = await ensureNetwork(d);
   const labels = Object.entries(ownLabels(d)).flatMap(([key, value]) => ["--label", `${key}=${value}`]);
   // Pulling first keeps "docker run" quick and its errors about the run itself.
   const present = await docker("docker", ["image", "inspect", image]).then(() => true, () => false);
@@ -234,12 +270,14 @@ export async function startDatabaseContainer(d: DatabaseRow, log: (message: stri
   // Public: the saved host port, or one Docker picks (saved below, so it stays the same).
   const ports = d.public ? ["-p", d.public_port ? `${d.public_port}:${spec.port}` : String(spec.port)] : [];
   try {
-    await docker("docker", ["run", "-d", "--name", d.container_name, "--restart", "unless-stopped",
-      "--network", "runix-apps", `--memory=${d.memory_limit_mb}m`, "--security-opt=no-new-privileges",
+    await docker("docker", ["create", "--name", d.container_name, "--restart", "unless-stopped",
+      "--network", network, `--memory=${d.memory_limit_mb}m`, "--security-opt=no-new-privileges",
       "--log-driver=json-file", "--log-opt", "max-size=10m", "--log-opt", "max-file=3",
       ...labels, "-v", `${d.volume_name}:${spec.dataDir(d.version)}`, ...ports, ...env.args,
       ...(spec.command ? ["--entrypoint", spec.command.entrypoint, image, ...spec.command.args] : [image])],
     { env: env.env });
+    for (const name of await linkedNetworks(d.id)) if (name !== network) await connectNetwork(name, d.container_name);
+    await docker("docker", ["start", d.container_name]);
   } catch (error) {
     const stderr = dockerError(error);
     // A failed start leaves a created container behind; it would block the next attempt's name.

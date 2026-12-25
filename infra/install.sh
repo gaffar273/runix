@@ -250,6 +250,12 @@ if grep -q '^RUNIX_MODE=' "$DIR/.env"; then
 else
   echo "RUNIX_MODE=${MODE}" >> "$DIR/.env"
 fi
+# Encrypts the credentials stored in Postgres. Installations from before encryption get it now.
+if ! grep -q '^RUNIX_SECRET_KEY=.' "$DIR/.env"; then
+  # The file may have been edited by hand and lack its last line break.
+  printf '\nRUNIX_SECRET_KEY=%s\n' "$(random_hex 32)" >> "$DIR/.env"
+  info "Created the encryption key. Back up $DIR/.env together with the database"
+fi
 chown "$RUNIX_USER:$RUNIX_USER" "$DIR/.env"
 chmod 600 "$DIR/.env"
 API_KEY="$(env_value RUNIX_API_KEY)"

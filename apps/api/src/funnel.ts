@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { FastifyInstance } from "fastify";
-import { db } from "@runix/db";
+import { db, readSecretSetting, saveSecretSetting } from "@runix/db";
 import type { createRedisClient } from "@runix/queue";
 import { dockerEnv, instanceId } from "@runix/shared/container";
 import { domainKey } from "@runix/shared/domain";
@@ -34,8 +34,8 @@ type NodeStatus = { status: Status; detail: string; hostname?: string };
 const containerOf = (name: string) => `runix-funnel-${instanceId().slice(0, 8)}-${name}`;
 
 async function savedKey(): Promise<string | null> {
-  const { rows: [row] } = await db.query("SELECT value FROM settings WHERE key = 'tailscale'");
-  return typeof row?.value?.authKey === "string" ? row.value.authKey : null;
+  const saved = await readSecretSetting<{ authKey?: unknown }>("tailscale");
+  return typeof saved?.authKey === "string" ? saved.authKey : null;
 }
 
 /** Funnel on 443 for the node's own name, forwarding everything to the target. */
@@ -213,9 +213,7 @@ export function registerFunnels(app: FastifyInstance, redis: Redis) {
     if (!AUTH_KEY.test(authKey)) {
       return reply.code(400).send({ error: "That is not a Tailscale auth key. It starts with tskey-auth- (Settings → Keys in the Tailscale admin console)." });
     }
-    await db.query(
-      `INSERT INTO settings (key, value) VALUES ('tailscale', $1)
-       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`, [JSON.stringify({ authKey })]);
+    await saveSecretSetting("tailscale", { authKey });
     // Nodes that never joined (a bad key, say) start over with the new key; joined ones keep their identity.
     const { rows } = await db.query<Row>("SELECT name FROM funnels");
     for (const { name } of rows) {

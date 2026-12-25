@@ -6,6 +6,18 @@ Projects start personal unless you choose a team. API keys belong to your accoun
 
 `RUNIX_API_KEY` stays a root key: it sees every project, and Caddy uses it for its certificate check. Keep it secret.
 
+## Sessions and forgotten passwords
+
+A dashboard login lasts 30 days. A `runix login` of the CLI ends after 90 days without use. Changing or resetting your password signs out every other dashboard and CLI login. API keys you create in Settings keep working until you revoke them, so use those for CI. Settings → API keys lists both.
+
+Runix sends no email. If you forget your password, ask a server admin for a reset code: **Settings → Users → Reset password** shows it once. It works once, for 24 hours. Enter it under **Forgot password?** on the sign-in page. An admin who is locked out uses the setup key as the code.
+
+After 10 failed sign-ins for an account within 15 minutes, further tries from that address are refused until the 15 minutes are over. Other addresses can still sign in, so nobody can lock you out. Behind Docker Desktop all LAN devices share one address, and so one count.
+
+## Deleting accounts
+
+**Settings → Users → Delete** removes an account with its sessions and API keys. If it still owns projects, databases or teams, Runix asks first and then hands them over: projects of a team go to the team's owner, everything else goes to you. They keep running.
+
 ## Teams and roles
 
 Open **Teams** to create a team and add existing Runix accounts by email. Membership takes effect immediately. Runix sends no email. Open the workspace switcher next to Runix to view all accessible projects, only personal projects or a specific team. **Ctrl+K** or **⌘K** finds a page or project.

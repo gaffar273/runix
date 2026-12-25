@@ -29,6 +29,15 @@ export type BuildInfo = {
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
+// Railpack installs its helper (mise) on first use. Builds run side by side, so take turns.
+let turn: Promise<unknown> = Promise.resolve();
+function prepare(args: string[], signal?: AbortSignal) {
+  const work = () => run(BIN, args, { signal, maxBuffer: 8 * 1024 * 1024, timeout: 5 * 60_000 });
+  const next = turn.then(work, work);
+  turn = next;
+  return next;
+}
+
 let version: Promise<string> | undefined;
 /** The installed CLI's version; the frontend image must match the CLI that wrote the plan. */
 function railpackVersion() {
@@ -206,7 +215,7 @@ export async function prepareRailpack(buildDir: string, options: {
   let ok = false;
   for (let attempt = 1; attempt <= 2 && !ok; attempt++) {
     try {
-      await run(BIN, args, { signal, maxBuffer: 8 * 1024 * 1024, timeout: 5 * 60_000 });
+      await prepare(args, signal);
       ok = true;
     } catch (error) {
       if (signal?.aborted) throw signal.reason;

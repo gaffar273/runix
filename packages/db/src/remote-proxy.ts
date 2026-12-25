@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
 import type { PoolClient } from "pg";
-import { ensureAppNetwork, instanceId } from "@runix/shared/container";
-import { docker, engineEnv, remoteEngine } from "@runix/shared/engine";
+import { instanceId } from "@runix/shared/container";
+import { appNetworks, ensureSharedNetwork, joinNetworks, SHARED_NETWORK } from "@runix/shared/network";
+import { BUILDER_CONTAINER, docker, engineEnv, remoteEngine } from "@runix/shared/engine";
 import { wwwCounterpart } from "@runix/shared/domain";
 import { db } from "./client.js";
 import { diskUsage, withServer } from "./ssh.js";
@@ -9,7 +10,7 @@ import { diskUsage, withServer } from "./ssh.js";
 export const CADDY_IMAGE = "caddy:2.11.9-alpine";
 
 async function ensureProxy(name: string, https: boolean, httpPort: number) {
-  await ensureAppNetwork();
+  await ensureSharedNetwork();
   const found = await docker(["ps", "-a", "--filter", "name=^/" + name + "$", "--filter",
     "label=runix.instance=" + instanceId(), "--filter", "label=runix.system=proxy", "--format", "{{.State}}"]);
   if (found.stdout.trim()) {
@@ -17,11 +18,12 @@ async function ensureProxy(name: string, https: boolean, httpPort: number) {
     return;
   }
   // Caddy persists certificates in /data and the last accepted configuration in /config.
-  await docker(["run", "-d", "--name", name, "--restart=unless-stopped", "--network=runix-apps",
+  await docker(["run", "-d", "--name", name, "--restart=unless-stopped", "--network=" + SHARED_NETWORK,
     "--label", "runix.instance=" + instanceId(), "--label", "runix.system=proxy",
     "-v", name + "-data:/data", "-v", name + "-config:/config",
     "-p", httpPort + ":80", ...(https ? ["-p", "443:443"] : []),
     CADDY_IMAGE, "caddy", "run", "--resume"]);
+  await joinNetworks(name);
 }
 
 function reload(name: string, config: string) {
@@ -109,11 +111,12 @@ export async function checkServer(id: string) {
 
 // Release the HTTP(S) ports only on a host that this install successfully provisioned.
 // Keep certificate storage. Revoking the authorized key belongs to the host administrator.
-export async function removeServer(id: string) {
+// With `force`, a server that does not answer any more is removed from Runix anyway.
+export async function removeServer(id: string, force = false) {
   const { rows: [server] } = await db.query(`SELECT docker_version FROM servers WHERE id=$1
     AND NOT EXISTS (SELECT 1 FROM projects WHERE server_id=$1)`, [id]);
   if (!server) return false;
-  return withServer(server.docker_version ? id : null, async () => {
+  const remove = async () => {
     const client = await db.connect();
     try {
       await client.query("BEGIN");
@@ -128,15 +131,25 @@ export async function removeServer(id: string) {
         const { stdout } = await docker(["ps", "-aq", "--filter", "name=^/" + remote.proxy + "$",
           "--filter", "label=runix.instance=" + instanceId(), "--filter", "label=runix.system=proxy"]);
         if (stdout.trim()) await docker(["rm", "-f", stdout.trim()]);
+        // The build container only holds a cache.
+        await docker(["rm", "-f", BUILDER_CONTAINER]).catch(() => {});
+        await docker(["volume", "rm", BUILDER_CONTAINER + "_state"]).catch(() => {});
+        for (const { name } of await appNetworks()) await docker(["network", "rm", name]).catch(() => {});
       }
       await client.query("DELETE FROM servers WHERE id=$1", [id]);
       await client.query("COMMIT");
       return true;
     } catch (error) {
-      await client.query("ROLLBACK");
+      await client.query("ROLLBACK").catch(() => {});
       throw error;
     } finally {
       client.release();
     }
-  });
+  };
+  try {
+    return await withServer(server.docker_version ? id : null, remove);
+  } catch (error) {
+    if (!force) throw error;
+    return remove();
+  }
 }

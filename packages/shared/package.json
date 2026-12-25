@@ -7,6 +7,7 @@
     "./source": "./src/source.ts",
     "./engine": "./src/engine.ts",
     "./container": "./src/container.ts",
+    "./network": "./src/network.ts",
     "./domain": "./src/domain.ts",
     "./s3": "./src/s3.ts"
   },

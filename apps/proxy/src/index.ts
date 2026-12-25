@@ -1,13 +1,15 @@
-import { serverlessResolver } from "./serverless.js";
+import { serverlessResolver, type CachedRoute } from "./serverless.js";
+import { forwardedHeaders, forwardRequest } from "./forward.js";
+import { serveStatic } from "./static.js";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { appHost, mappedPort } from "@runix/shared/container";
+import { joinNetworks, proxyContainer } from "@runix/shared/network";
 import http from "node:http";
 import net from "node:net";
 import { baseDomain, domainKey, projectSlug, redirectEntry, wwwCounterpart } from "@runix/shared/domain";
 import path from "node:path";
-import { readFile, realpath, stat } from "node:fs/promises";
-import { db, loadInstanceId } from "@runix/db";
+import { checkSecretKey, db, loadInstanceId } from "@runix/db";
 import { createRedisClient, recordEvent, requestPath } from "@runix/queue";
 
 const PROXY_PORT = Number(process.env.PROXY_PORT) || 8080;
@@ -18,135 +20,12 @@ const CACHE_TTL_SEC = 300;
 const DOMAIN_CACHE_TTL_SEC = 60;
 const routeKey = (slug: string) => `runix:route:${slug}`;
 
-// Reuse upstream connections instead of opening a TCP connection per request.
-const upstreamAgent = new http.Agent({ keepAlive: true, maxSockets: 512, maxFreeSockets: 64, timeout: 60_000 });
-
-// Hop-by-hop headers describe one connection and must not be forwarded (RFC 9110 §7.6.1).
-const HOP_BY_HOP = new Set(["connection", "keep-alive", "proxy-connection", "proxy-authenticate",
-  "proxy-authorization", "te", "trailer", "upgrade"]);
-
-function forwardedHeaders(req: http.IncomingMessage) {
-  const headers: http.OutgoingHttpHeaders = {};
-  const listed = String(req.headers.connection ?? "").toLowerCase().split(",").map(name => name.trim());
-  for (const [name, value] of Object.entries(req.headers)) {
-    if (value === undefined || HOP_BY_HOP.has(name) || listed.includes(name)) continue;
-    headers[name] = value;
-  }
-  // The proxy only listens on loopback, behind Caddy, which already sets these. Fill them in
-  // for direct local use so apps always see the client address, scheme and original host.
-  const clientIp = req.socket.remoteAddress ?? "";
-  headers["x-forwarded-for"] ??= clientIp;
-  headers["x-forwarded-proto"] ??= "http";
-  headers["x-forwarded-host"] ??= req.headers.host;
-  headers["x-real-ip"] ??= String(headers["x-forwarded-for"]).split(",")[0].trim();
-  return headers;
-}
-
 type RouteTarget =
   | { type: "server"; host: string; port: number; projectId: string }
   | { type: "static"; staticDir: string; projectId: string };
 
-const MIME_TYPES: Record<string, string> = {
-  ".html": "text/html; charset=utf-8",
-  ".js": "application/javascript; charset=utf-8",
-  ".mjs": "application/javascript; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".json": "application/json; charset=utf-8",
-  ".svg": "image/svg+xml",
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".gif": "image/gif",
-  ".webp": "image/webp",
-  ".avif": "image/avif",
-  ".ico": "image/x-icon",
-  ".woff": "font/woff",
-  ".woff2": "font/woff2",
-  ".wasm": "application/wasm",
-  ".txt": "text/plain; charset=utf-8",
-  ".xml": "application/xml; charset=utf-8",
-  ".webmanifest": "application/manifest+json",
-};
-
 function hostnameOf(hostHeader: string | undefined) {
   return hostHeader?.split(":")[0].toLowerCase().replace(/\.$/, "") || null;
-}
-
-function withinRoot(root: string, filePath: string): boolean {
-  const relative = path.relative(root, filePath);
-  return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
-}
-
-async function readStaticFile(root: string, filePath: string) {
-  try {
-    const resolved = await realpath(filePath);
-    const info = await stat(resolved);
-    if (!withinRoot(root, resolved) || !info.isFile()) return null;
-    return { content: await readFile(resolved), etag: `W/"${info.size.toString(16)}-${Math.floor(info.mtimeMs).toString(16)}"` };
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ENOTDIR") return null;
-    throw error;
-  }
-}
-
-async function serveStatic(staticDir: string, req: http.IncomingMessage, res: http.ServerResponse) {
-  if (req.method !== "GET" && req.method !== "HEAD") {
-    res.writeHead(405, { Allow: "GET, HEAD", "Content-Type": "text/plain" });
-    res.end("Method Not Allowed");
-    return;
-  }
-
-  let urlPath: string;
-  try {
-    urlPath = decodeURIComponent((req.url ?? "/").split("?", 1)[0]);
-  } catch {
-    res.writeHead(400, { "Content-Type": "text/plain" });
-    res.end("Invalid URL encoding");
-    return;
-  }
-
-  const root = await realpath(staticDir);
-  const filePath = path.resolve(root, `.${urlPath}`);
-  const privatePath = urlPath.toLowerCase().split("/").some((name) =>
-    name === "node_modules" || (name.startsWith(".") && name !== ".well-known")
-  );
-  if (!urlPath.startsWith("/") || /[\\:\u0000]/.test(urlPath) || privatePath || !withinRoot(root, filePath)) {
-    res.writeHead(403, { "Content-Type": "text/plain" });
-    res.end("Forbidden");
-    return;
-  }
-
-  const candidates = [filePath, path.join(filePath, "index.html")];
-  if (filePath !== root && !path.extname(filePath)) {
-    candidates.push(`${filePath}.html`, path.join(root, "index.html"));
-  }
-
-  for (const candidate of candidates) {
-    const file = await readStaticFile(root, candidate);
-    if (!file) continue;
-    const ext = path.extname(candidate).toLowerCase();
-    // Bundlers put a content hash in asset names (app.3f9a1c.js): those never change.
-    const fingerprinted = /[.-](?=[a-z0-9_-]*\d)[a-z0-9_-]{8,}\.(?:js|mjs|css|woff2?|png|jpe?g|gif|svg|webp|avif|wasm)$/i.test(candidate)
-      && !candidate.endsWith(".html");
-    const headers = {
-      "Content-Type": MIME_TYPES[ext] ?? "application/octet-stream",
-      "Cache-Control": fingerprinted ? "public, max-age=31536000, immutable" : "public, max-age=0, must-revalidate",
-      ETag: file.etag,
-      "X-Content-Type-Options": "nosniff",
-    };
-    if (req.headers["if-none-match"] === file.etag) {
-      res.writeHead(304, headers);
-      res.end();
-      return;
-    }
-    res.writeHead(200, { ...headers, "Content-Length": file.content.length });
-    res.end(req.method === "HEAD" ? undefined : file.content);
-    return;
-  }
-
-  res.writeHead(404, { "Content-Type": "text/plain" });
-  res.end("Not Found");
 }
 
 async function startProxy() {
@@ -154,14 +33,24 @@ async function startProxy() {
   await redis.connect();
   // Woken serverless containers carry this install's label (see loadInstanceId).
   await loadInstanceId();
+  await checkSecretKey();
+  // An update replaces this container, and the new one is only on the networks in compose.yaml.
+  const container = await proxyContainer();
+  if (container) await joinNetworks(container);
 
-  const resolveServerless = serverlessResolver(redis);
+  const serverless = serverlessResolver(redis);
   // Docker can publish a different host port after a restart. A new proxy must
   // verify persisted server routes before it forwards even the first request.
   const proxyInstance = randomUUID();
-  async function serverlessRoute(slug: string, cached?: Parameters<typeof resolveServerless>[1]): Promise<RouteTarget | null> {
-    const upstream = await resolveServerless(slug, cached);
+  async function serverlessRoute(slug: string, cached?: CachedRoute): Promise<RouteTarget | null> {
+    const upstream = await serverless.resolve(slug, cached);
     return upstream ? { type: "server", ...upstream } : null;
+  }
+
+  /** The app did not answer: ask Postgres and Docker again before the next request. */
+  async function forgetRoute(slug: string) {
+    serverless.forget(slug);
+    await redis.del(routeKey(slug)).catch(() => {});
   }
 
   type HostAnswer = { slug: string } | { redirect: string } | null;
@@ -312,10 +201,12 @@ async function startProxy() {
 
     let route: RouteTarget | null = null;
     let countRequest = true;
+    let upstreamFailed = false;
     res.once("close", () => {
       if (!countRequest || !redis.isReady) return;
+      // A failed upstream is a 502 even when it broke off after sending a status of its own.
+      const status = upstreamFailed ? 502 : res.writableFinished ? res.statusCode : 499;
       if (route) {
-        const status = res.writableFinished ? res.statusCode : 499;
         const latency = Math.round((performance.now() - started) * 100) / 100;
         const level = status >= 500 ? "error" : status >= 400 ? "warn" : "info";
         const time = Date.now();
@@ -327,7 +218,7 @@ async function startProxy() {
       }
       const latencyKey = `runix:metrics:latency:${slug}`;
       const metrics = redis.multi().incr(`runix:metrics:req:${slug}`);
-      if (res.statusCode >= 500 && res.statusCode < 600) metrics.incr(`runix:metrics:err:${slug}`);
+      if (status >= 500 && status < 600) metrics.incr(`runix:metrics:err:${slug}`);
       void metrics.lPush(latencyKey, String(Math.round(performance.now() - started)))
         .lTrim(latencyKey, 0, 49).exec().catch(() => {});
     });
@@ -346,39 +237,14 @@ async function startProxy() {
         return;
       }
 
-      const proxyReq = http.request(
-        {
-          hostname: target.host,
-          port: target.port,
-          path: req.url,
-          method: req.method,
-          // The original Host is kept, so apps build correct absolute URLs and cookies.
-          headers: forwardedHeaders(req),
-          agent: upstreamAgent,
-        },
-        (proxyRes) => {
-          const headers = { ...proxyRes.headers };
-          for (const name of HOP_BY_HOP) delete headers[name];
-          res.writeHead(proxyRes.statusCode ?? 502, headers);
-          proxyRes.pipe(res, { end: true });
-        }
-      );
-      // The visitor went away: stop the upstream request instead of finishing it for nobody.
-      res.once("close", () => { if (!res.writableFinished) proxyReq.destroy(); });
-
-      proxyReq.on("error", async (err) => {
-        console.error(`Proxy error for ${slug}:`, err.message);
-        // Evict stale route so next request re-checks Postgres
-        await redis.del(routeKey(slug)).catch(() => {});
-        if (!res.headersSent) {
-          res.writeHead(502, { "Content-Type": "text/plain" });
-          res.end("Bad Gateway: container unreachable");
-        }
+      forwardRequest(req, res, target, error => {
+        upstreamFailed = true;
+        console.error(`Proxy error for ${slug}:`, error.message);
+        void forgetRoute(slug);
       });
-
-      req.pipe(proxyReq, { end: true });
     } catch (err: any) {
-      console.error("Proxy lookup failed:", err.message);
+      console.error("Proxy request failed:", err.message);
+      if (res.headersSent) return void res.destroy();
       res.writeHead(500, { "Content-Type": "text/plain" });
       res.end("Internal Proxy Error");
     }
@@ -425,7 +291,7 @@ async function startProxy() {
     });
     upstream.once("error", async (error) => {
       console.error(`WebSocket proxy error for ${slug}:`, error.message);
-      await redis.del(routeKey(slug)).catch(() => {});
+      await forgetRoute(slug);
       reject("502 Bad Gateway");
     });
     upstream.once("close", () => socket.destroy());

@@ -232,8 +232,12 @@ try {
   assert(!tunnel.includes(setupKey));
   console.log((shellOnly ? "Shell launcher" : "Both launchers") + " preserved settings and suppressed the key after setup");
 } finally {
-  if (fixtures.length) run("docker", "rm", "-f", ...fixtures);
+  if (fixtures.length) run("docker", "rm", "-fv", ...fixtures);
+  // Runix creates the networks of apps itself, so Compose does not know them.
+  const joined = run("docker", "ps", "-a", "--filter", "label=com.docker.compose.project=" + project,
+    "--filter", "label=com.docker.compose.service=proxy", "--format", "{{.Networks}}").trim().split(",").filter(name => name.startsWith("runix-apps-"));
   compose("down", "--volumes");
+  if (joined.length) run("docker", "network", "rm", ...joined);
   assert(dirname(resolve(cwd)) === resolve(tmpdir()) && basename(cwd).startsWith("runix start "));
   rmSync(cwd, { recursive: true, force: true });
 }

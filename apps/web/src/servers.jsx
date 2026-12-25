@@ -2,7 +2,7 @@ import { SettingsSection } from "./coolify/settings.jsx";
 import { PageHeader, ResourceDialog } from "./resources.jsx";
 import { ArrowUpRight, HardDrive, KeyRound, Network, Plus, Server } from "lucide-react";
 import React, { useEffect, useState } from "react";
-import { api, useMe } from "./auth.jsx";
+import { api, deleteWithServer, useMe } from "./auth.jsx";
 import { copyTextToClipboard } from "./coolify/clipboard.js";
 import { HostMetrics } from "./Metrics.jsx";
 
@@ -65,7 +65,7 @@ export function Servers({ projects }) {
   }
   function remove(s) {
     if (confirm("Remove " + s.name + " from Runix? Remove its public key from authorized_keys afterwards.")) {
-      run(s.id, () => api("/servers/" + s.id, "DELETE"));
+      run(s.id, () => deleteWithServer("/servers/" + s.id));
     }
   }
   const filtered = rows?.filter(s => [s.name, s.host, s.domain].some(value => value.toLowerCase().includes(query.trim().toLowerCase())));
@@ -140,7 +140,8 @@ export function Servers({ projects }) {
           await api("/servers/" + s.id + "/check", "POST");
           setSelected("");
         })}>{busy === s.id ? "Working…" : "Check server"}</button>
-        <button className="quiet" disabled={!!busy || s.projects > 0} onClick={() => remove(s)}>Remove</button>
+        <button className="quiet" disabled={!!busy || s.projects > 0} onClick={() => remove(s)}
+          title={s.projects > 0 ? "Delete its projects first. This also works when the server is gone." : undefined}>Remove</button>
       </div>
     </SettingsSection>)}
   </>;

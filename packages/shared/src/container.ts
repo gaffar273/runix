@@ -1,38 +1,28 @@
 import { createConnection } from "node:net";
 import http from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
-import { docker, remoteEngine } from "./engine.js";
+import { docker, dockerError, instanceId, remoteEngine } from "./engine.js";
+import { ensureNetwork, proxyContainer, type Owner } from "./network.js";
+
+export { dockerError, instanceId, setInstanceId } from "./engine.js";
 
 export type ResourceLimits = { memory_limit_mb: number; cpu_limit: number | string; pids_limit: number };
 
 /**
  * How Runix's own processes reach an app container.
  * - host (default): Runix runs on the host (systemd), so it uses the port Docker publishes on loopback.
- * - direct: Runix itself runs in Docker (docker compose) on the runix-apps network, where
- *   loopback is its own container: it connects to the app container by name and container port.
+ * - direct: Runix itself runs in Docker (docker compose), where loopback is its own container.
+ *   The proxy is on every app network (see network.ts) and connects to the app container by name
+ *   and container port. The API and worker are on none of them and ask from the proxy's container.
  */
-const direct = process.env.RUNIX_APP_NETWORK === "direct";
+export const direct = process.env.RUNIX_APP_NETWORK === "direct";
 
-/** The host to connect to for an app container. */
+/** Records an app's container port, for when Docker does not publish it. */
+export const PORT_LABEL = "runix.port";
+
+/** The host the proxy connects to for an app container. */
 export function appHost(containerName: string) {
   return direct ? containerName : "127.0.0.1";
-}
-
-export async function ensureAppNetwork() {
-  const inspect = () => docker(["network", "inspect", "--format", "{{.Driver}}", "runix-apps"]);
-  let network;
-  try {
-    network = await inspect();
-  } catch {
-    try {
-      await docker(["network", "create", "--driver", "bridge", "runix-apps"]);
-      return;
-    } catch (error) {
-      // Another service may have created the network concurrently.
-      network = await inspect().catch(() => { throw error; });
-    }
-  }
-  if (network.stdout.trim() !== "bridge") throw new Error("runix-apps must be a Docker bridge network");
 }
 
 /**
@@ -57,50 +47,26 @@ export function dockerEnv(vars: Record<string, string>, flag = "-e") {
   return { args, env };
 }
 
-let instance = "";
-
-/**
- * This install's permanent ID (settings.instance in its database), loaded once at startup with
- * loadInstanceId from @runix/db. Several installs can share one Docker engine (a dev setup next
- * to the Compose stack, say); the label tells each one which containers and images are its own.
- */
-export function setInstanceId(id: string) {
-  instance = id;
-}
-
-export function instanceId() {
-  if (!instance) throw new Error("This process did not load the Runix instance ID (loadInstanceId) at startup");
-  return instance;
-}
-
 /** The labels every container and image Runix creates carries. */
 export function ownLabels(): Record<string, string> {
   return { "runix.managed": "true", "runix.instance": instanceId() };
 }
 
-/**
- * The reason in a failed Docker command's stderr: the daemon's message, without the CLI's
- * trailing "Run 'docker run --help'" hint. Never the argument list (it can hold inline values).
- */
-export function dockerError(error: unknown) {
-  const lines = String((error as { stderr?: string }).stderr ?? "").split("\n").map(line => line.trim())
-    .filter(line => line && !/^Run 'docker .*--help'/.test(line));
-  return (lines.pop() ?? "").replace(/^docker: /, "").replace(/^Error response from daemon: /, "");
-}
-
 export type RunOptions = { labels?: Record<string, string> };
 
 export async function runContainer(name: string, image: string, port: number, env: Record<string, string>,
-  limits: ResourceLimits, options: RunOptions = {}) {
-  await ensureAppNetwork();
+  project: ResourceLimits & Owner, options: RunOptions = {}) {
+  const network = await ensureNetwork(project);
   // Most Node, Python and Ruby frameworks read PORT. A user-defined PORT still wins.
   const passed = dockerEnv({ PORT: String(port), ...env });
-  const labels = Object.entries({ ...options.labels, ...ownLabels() })
+  const labels = Object.entries({ ...options.labels, ...ownLabels(), [PORT_LABEL]: String(port) })
     .flatMap(([key, value]) => ["--label", `${key}=${value}`]);
+  // Docker lets containers on other networks reach a published port, even one on loopback.
+  const publish = direct || remoteEngine.getStore() ? [] : ["-p", `127.0.0.1::${port}`];
   try {
-    await docker(["run", "-d", ...(remoteEngine.getStore() ? [] : ["-p", `127.0.0.1::${port}`]), "--restart", "unless-stopped", "--init",
-      `--memory=${limits.memory_limit_mb}m`, `--cpus=${limits.cpu_limit}`, `--pids-limit=${limits.pids_limit}`,
-      "--security-opt=no-new-privileges", "--network=runix-apps",
+    await docker(["run", "-d", ...publish, "--restart", "unless-stopped", "--init",
+      `--memory=${project.memory_limit_mb}m`, `--cpus=${project.cpu_limit}`, `--pids-limit=${project.pids_limit}`,
+      "--security-opt=no-new-privileges", "--network=" + network,
       // Without rotation, json-file logs grow until the VM disk is full.
       "--log-driver=json-file", "--log-opt", "max-size=10m", "--log-opt", "max-file=3",
       ...labels, ...passed.args, "--name", name, image], { env: passed.env });
@@ -115,7 +81,12 @@ export async function runContainer(name: string, image: string, port: number, en
  * published, or with direct networking the container's own port.
  */
 export async function mappedPort(name: string, containerPort?: number) {
-  if (remoteEngine.getStore() && containerPort) return containerPort;
+  if ((direct || remoteEngine.getStore()) && containerPort) return containerPort;
+  if (direct) {
+    const { stdout } = await docker(["container", "inspect", "-f", `{{index .Config.Labels "${PORT_LABEL}"}}`, name]);
+    if (Number(stdout) > 0) return Number(stdout);
+    // Started before the label existed: published as well.
+  }
   const { stdout } = await docker(containerPort === undefined ? ["port", name] : ["port", name, String(containerPort)]);
   const line = stdout.trim().split("\n")[0];
   // Without a container port the line reads "3000/tcp -> 127.0.0.1:49153".
@@ -198,6 +169,28 @@ async function probeFromProxy(proxy: string, name: string, port: number, path?: 
   }
 }
 
+// Runs in the proxy container of a Compose install. Prints "ok", what went wrong, or nothing when
+// the port is closed.
+const PROBE = `
+const [host, port, path] = process.argv.slice(1);
+const done = text => { console.log(text); process.exit(); };
+if (path) require("http").get({ host, port, path, timeout: 2000, headers: { "User-Agent": "runix-healthcheck" } },
+  res => done(res.statusCode >= 200 && res.statusCode < 400 ? "ok" : path + " answered HTTP " + res.statusCode))
+  .on("timeout", () => done(path + ": timed out")).on("error", error => done(path + ": " + error.message));
+else require("net").connect({ host, port, timeout: 1000 }, () => done("ok"))
+  .on("timeout", () => done("")).on("error", () => done(""));`;
+
+async function probeFromCompose(name: string, port: number, path?: string | null) {
+  const proxy = await proxyContainer();
+  if (!proxy) return "the Runix proxy is not running";
+  try {
+    const { stdout } = await docker(["exec", proxy, "node", "-e", PROBE, name, String(port), ...(path ? [path] : [])], { timeout: 10_000 });
+    return stdout.trim() === "ok" || stdout.trim();
+  } catch (error) {
+    return "the Runix proxy could not check the app: " + (dockerError(error) || (error as Error).message);
+  }
+}
+
 export async function waitForPort(host: string, port: number, timeoutMs = 15_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -227,12 +220,12 @@ export async function waitForReady(name: string, port: number,
       throw new Error(`The app crashed while starting (Docker restarted it ${state.restarts} time${state.restarts === 1 ? "" : "s"}). See its output below.`);
     }
     if (!state.running) throw new Error(`The app exited while starting (exit code ${state.exitCode}). See its output below.`);
-    const host = appHost(name);
     const remote = remoteEngine.getStore();
     const result = remote ? await probeFromProxy(remote.proxy, name, port, healthCheckPath, options.probeNetwork) :
-      healthCheckPath ? await httpProbe(host, port, healthCheckPath) : await tcpProbe(host, port, 1000);
+      direct ? await probeFromCompose(name, port, healthCheckPath) :
+      healthCheckPath ? await httpProbe("127.0.0.1", port, healthCheckPath) : await tcpProbe("127.0.0.1", port, 1000);
     if (result === true) return;
-    lastProblem = typeof result === "string" ? result : `nothing is listening on the container port yet`;
+    lastProblem = result || "nothing is listening on the container port yet";
     await delay(500);
   }
   throw new Error(`The app did not become ready within ${Math.round(timeoutMs / 1000)}s (${lastProblem}). ` +

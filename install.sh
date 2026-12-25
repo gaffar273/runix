@@ -25,7 +25,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 # Compose normally gives the caller's environment precedence over --env-file.
-unset RUNIX_LOCAL_PORT RUNIX_MODE RUNIX_BASE_DOMAIN RUNIX_HTTP_PORT RUNIX_HTTPS_PORT RUNIX_IMAGE RUNIX_VERSION RUNIX_JANITOR_INTERVAL_HOURS
+unset RUNIX_LOCAL_PORT RUNIX_MODE RUNIX_BASE_DOMAIN RUNIX_HTTP_PORT RUNIX_HTTPS_PORT RUNIX_IMAGE RUNIX_VERSION RUNIX_JANITOR_INTERVAL_HOURS RUNIX_BUILD_CONCURRENCY RUNIX_BUILD_CPUS RUNIX_BUILD_MEMORY_MB
 compose() { docker compose -f compose.yaml --env-file "$settings" "$@"; }
 settings=runix.env
 control() {
