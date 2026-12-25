@@ -169,7 +169,7 @@ Read the docs at **[agslabs.tech/product/runix/docs](https://agslabs.tech/produc
 | **Deploy** | [CLI](docs/deploy/cli.md) · [GitHub and previews](docs/deploy/github.md) · [Node and Next.js](docs/deploy/node.md) · [Python](docs/deploy/python.md) · [Static sites](docs/deploy/static.md) · [Compose stacks](docs/deploy/compose.md) · [Monorepos](docs/deploy/monorepo.md) · [Builds and rollbacks](docs/deploy/builds.md) |
 | **Manage** | [Settings and updates](docs/compose.md) · [Custom domains](docs/domains.md) · [Databases and backups](docs/databases.md) · [Accounts and teams](docs/accounts.md) · [Logs and hardware usage](docs/logs.md) |
 | **Understand** | [Concepts](docs/concepts.md) · [Architecture](docs/architecture.md) · [Troubleshooting](docs/troubleshooting.md) |
-| **Develop** | [Local development](docs/development.md) · [CI/CD](infra/cicd.md) |
+| **Develop** | [Local development](docs/development.md) · [CI/CD](infra/cicd.md) · [Roadmap](docs/roadmap/README.md) |
 
 ## License
 

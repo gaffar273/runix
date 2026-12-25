@@ -67,7 +67,7 @@ try {
         Invoke-RunixControl stop
         return
     }
-    $file = if ($fresh) { 'runix.env.example' } else { 'runix.env' }
+    $file = if ($fresh) { 'infra/docker/runix.env.example' } else { 'runix.env' }
     $settings = @{}
     foreach ($line in Get-Content -LiteralPath $file) {
         if ($line -cmatch '^(RUNIX_MODE|RUNIX_BASE_DOMAIN|RUNIX_HTTP_PORT|RUNIX_HTTPS_PORT|RUNIX_LOCAL_PORT)=(.*)$') {

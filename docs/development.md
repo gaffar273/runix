@@ -29,8 +29,8 @@ Run these commands from the checkout on each device, with a local Docker context
 ```sh
 npm ci --no-audit --no-fund
 npm run build --workspace @runix/cli
-docker compose --env-file runix.env.example pull postgres redis
-RUNIX_VERSION=source docker compose --env-file runix.env.example build api caddy
+docker compose --env-file infra/docker/runix.env.example pull postgres redis
+RUNIX_VERSION=source docker compose --env-file infra/docker/runix.env.example build api caddy
 node .github/e2e/start.mjs source --shell-only --cli
 ```
 

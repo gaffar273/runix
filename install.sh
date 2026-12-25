@@ -47,7 +47,7 @@ case "$action" in
   start) [ "$source" != registry ] || source=offline ;;
 esac
 if [ ! -f "$settings" ]; then
-  settings=runix.env.example
+  settings=infra/docker/runix.env.example
   caddy=$(compose ps -aq caddy)
   if [ -n "$caddy" ]; then
     # Preserve the previous install even if it was stopped and its shell variables are gone.
@@ -62,7 +62,7 @@ if [ ! -f "$settings" ]; then
     http=$(echo "$ports" | sed -n 's|^80/tcp ||p')
     https=$(echo "$ports" | sed -n 's|^443/tcp ||p')
     [ -n "$mode" ] && [ -n "$domain" ] && [ -n "$http" ] && [ -n "$https" ] ||
-      fail "Cannot detect previous settings. Copy runix.env.example to runix.env and edit it."
+      fail "Cannot detect previous settings. Copy infra/docker/runix.env.example to runix.env and edit it."
   fi
 fi
 
@@ -90,7 +90,7 @@ for port in "$http" "$https" "$local_port"; do
   case "$port" in ''|*[!0-9]*|0*) fail "Use ports from 1 to 65535." ;; esac
   [ "$port" -le 65535 ] || fail "Use ports from 1 to 65535."
 done
-if [ "$settings" = runix.env.example ]; then
+if [ "$settings" = infra/docker/runix.env.example ]; then
   (set -C; sed -e "s/^RUNIX_MODE=.*/RUNIX_MODE=$mode/" \
     -e "s/^RUNIX_BASE_DOMAIN=.*/RUNIX_BASE_DOMAIN=$domain/" \
     -e "s/^RUNIX_HTTP_PORT=.*/RUNIX_HTTP_PORT=$http/" \

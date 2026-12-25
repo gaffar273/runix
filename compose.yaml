@@ -17,6 +17,7 @@ x-runix: &runix
   image: ${RUNIX_IMAGE:-ghcr.io/gaffar273/runix}:${RUNIX_VERSION:-latest}
   build:
     context: .
+    dockerfile: infra/docker/Dockerfile
     target: runix
   restart: unless-stopped
   environment: &runix-env
@@ -150,6 +151,7 @@ services:
     image: ${RUNIX_IMAGE:-ghcr.io/gaffar273/runix}-caddy:${RUNIX_VERSION:-latest}
     build:
       context: .
+      dockerfile: infra/docker/Dockerfile
       target: caddy
     restart: unless-stopped
     environment:

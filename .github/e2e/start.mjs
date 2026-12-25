@@ -24,7 +24,7 @@ function run(command, ...args) {
   if (result.status !== 0) throw new Error(command + " failed: " + result.stderr.replace(/[a-f0-9]{64}/g, "[hidden]"));
   return result.stdout;
 }
-const compose = (...args) => run("docker", "compose", "-p", project, "-f", "compose.yaml", "--env-file", "runix.env.example", ...args);
+const compose = (...args) => run("docker", "compose", "-p", project, "-f", "compose.yaml", "--env-file", "infra/docker/runix.env.example", ...args);
 const shellOnly = process.argv.includes("--shell-only");
 const current = tag === "source" || process.argv.includes("--current");
 const cli = process.argv.includes("--cli") && resolve("apps/cli/dist/index.js");
@@ -36,7 +36,7 @@ const shell = (...args) => run(sh, "install.sh", "--offline", ...args);
 mkdirSync(file("infra/docker"), { recursive: true });
 for (const name of ["install.sh", "install.ps1", "infra/docker/welcome.mjs", "infra/docker/entrypoint.sh", "infra/docker/local.caddy", "infra/docker/control.mjs", "infra/docker/pause.mjs"]) copyFileSync(name, file(name));
 writeFileSync(file(".env"), "RUNIX_MODE=tunnel\nRUNIX_BASE_DOMAIN=dev.test\n");
-writeFileSync(file("runix.env.example"), readFileSync("runix.env.example", "utf8")
+writeFileSync(file("infra/docker/runix.env.example"), readFileSync("infra/docker/runix.env.example", "utf8")
   .replace("# RUNIX_VERSION=latest", "RUNIX_VERSION=" + tag)
   .replace("=4080", "=18983").replace("=80", "=18981").replace("=443", "=18982").replace("# RUNIX_JANITOR_INTERVAL_HOURS=6", "RUNIX_JANITOR_INTERVAL_HOURS=0"));
 writeFileSync(file("compose.yaml"), readFileSync("compose.yaml", "utf8")

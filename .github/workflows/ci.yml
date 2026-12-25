@@ -59,7 +59,7 @@ jobs:
           bash .github/e2e/rolling-update.sh
           sh -n install.sh
           for script in infra/docker/*.sh; do sh -n "$script"; done
-          docker compose --env-file runix.env.example config --quiet
+          docker compose --env-file infra/docker/runix.env.example config --quiet
 
       - name: Migrate a fresh database (twice, to prove migrations are re-runnable)
         run: |
@@ -118,6 +118,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
+          file: infra/docker/Dockerfile
           target: runix
           # Pull requests build amd64 only, which is enough to catch a broken Dockerfile.
           platforms: ${{ env.PUBLISH == 'true' && 'linux/amd64,linux/arm64' || 'linux/amd64' }}
@@ -131,6 +132,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
+          file: infra/docker/Dockerfile
           target: caddy
           platforms: ${{ env.PUBLISH == 'true' && 'linux/amd64,linux/arm64' || 'linux/amd64' }}
           push: ${{ env.PUBLISH == 'true' }}
